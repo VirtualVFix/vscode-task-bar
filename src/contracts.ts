@@ -1,6 +1,7 @@
 // Interfaces between section B (integration) and section C (UI). Owned by the manager.
 import type * as vscode from 'vscode';
 import type { ParseResult, TaskEntry, TaskFileSource, TaskView, ViewInput } from './model';
+import type { TaskBarUi } from './ui';
 
 /** The output channel. */
 export interface Logger {
@@ -45,4 +46,6 @@ export interface TaskBarServices extends vscode.Disposable {
 /** What `activate` returns, for the integration tests. */
 export interface TaskBarExtensionApi {
   readonly services: TaskBarServices;
+  /** Only present when VS Code runs the extension in test mode (ExtensionMode.Test). For the integration tests. */
+  readonly test?: { readonly workspaceState: vscode.Memento; readonly ui: TaskBarUi };
 }
