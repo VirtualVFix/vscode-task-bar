@@ -258,9 +258,39 @@ describe('ui commands', () => {
       assert.equal(offered.find((i) => i.label.includes('Build'))?.description, 'alpha');
       assert.equal(offered.find((i) => i.label.includes('Test'))?.description, 'beta');
     });
+    for (const blank of ['', '   ']) {
+      it(`labels a task with its entry label when the name is ${JSON.stringify(blank)}`, async () => {
+        const unnamed = item('compile', { name: blank });
+        pickStub = stubShowQuickPick(() => undefined);
+        await handler(handlersFor(view({ groups: [group(ALPHA, [], [unnamed])] })), COMMANDS.pinTask)();
+        assert.deepEqual(
+          (pickStub.shown[0] ?? []).map((i) => i.label),
+          ['compile'],
+        );
+      });
+    }
+
+    it('pins a task picked by its entry label when the name is blank', async () => {
+      const unnamed = item('compile', { name: '' });
+      pickStub = stubShowQuickPick((items) => items.find((i) => i.label === 'compile'));
+      await handler(handlersFor(view({ groups: [group(ALPHA, [], [unnamed])] })), COMMANDS.pinTask)();
+      assert.deepEqual(fake.idsFor('pin'), [unnamed.entry.id]);
+    });
   });
 
   describe('unpinTask', () => {
+    for (const blank of ['', '   ']) {
+      it(`labels a task with its entry label when the name is ${JSON.stringify(blank)}`, async () => {
+        const unnamed = pinnedItem('compile', { name: blank });
+        pickStub = stubShowQuickPick(() => undefined);
+        await handler(handlersFor(view({ groups: [group(ALPHA, [unnamed])] })), COMMANDS.unpinTask)();
+        assert.deepEqual(
+          (pickStub.shown[0] ?? []).map((i) => i.label),
+          ['compile'],
+        );
+      });
+    }
+
     it('offers only pinned tasks, from every group', async () => {
       pickStub = stubShowQuickPick(() => undefined);
       await handler(handlersFor(), COMMANDS.unpinTask)();

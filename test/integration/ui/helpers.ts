@@ -226,3 +226,6 @@ export function renderableIconIds(markdown: string): string[] {
   }
   return ids;
 }
+
+/** An email-shaped string for autolink checks, built at runtime so no address sits in a tracked file. */
+export const EMAIL_LIKE = ['a', 'b.example'].join('@');

@@ -3,7 +3,7 @@ import { COMMANDS } from '../constants';
 import { DEFAULT_SETTINGS, type TaskItem, type TaskView } from '../model';
 import { toBackground, toForeground } from './colors';
 import { buildHoverMarkdown } from './hover';
-import { buttonText, stripIcons, summaryText } from './text';
+import { buttonText, displayName, stripIcons, summaryText } from './text';
 
 /** Options for the presenter. Tests pass their own id prefix, so their items don't clash with the extension's. */
 export interface PresenterOptions {
@@ -126,7 +126,7 @@ export class StatusBarPresenter implements vscode.Disposable {
 
   /** Copies a task's text, colors and tooltip onto its button. */
   private render(statusItem: vscode.StatusBarItem, item: TaskItem): void {
-    const name = stripIcons(item.name).trim() || item.entry.label;
+    const name = stripIcons(displayName(item)).trim() || item.entry.label;
     statusItem.name = `Task Bar: ${name}`;
     statusItem.text = buttonText(item);
     statusItem.color = toForeground(item.color);

@@ -15,6 +15,8 @@ export class RecordingLogger implements Logger {
   readonly warns: string[] = [];
   readonly warnOnces: string[] = [];
   readonly errors: string[] = [];
+  /** The `error` argument of each `error` call, in the same order as `errors`. */
+  readonly errorCauses: unknown[] = [];
 
   info(message: string): void {
     this.infos.push(message);
@@ -28,8 +30,9 @@ export class RecordingLogger implements Logger {
     this.warnOnces.push(message);
   }
 
-  error(message: string): void {
+  error(message: string, error?: unknown): void {
     this.errors.push(message);
+    this.errorCauses.push(error);
   }
 
   /** Every warning, whether written with `warn` or `warnOnce`. */
@@ -42,7 +45,12 @@ export class RecordingLogger implements Logger {
 export interface FakeServicesOptions {
   /** Keep `ready` pending until the test calls `resolveReady`. */
   deferReady?: boolean;
+  /** Methods that record the call and then reject with `FAKE_FAILURE`. */
+  failing?: readonly EntryMethod[];
 }
+
+/** The error a failing fake method rejects with. */
+export const FAKE_FAILURE = new Error('fake service failure');
 
 /**
  * Services with a view the test sets. Actions only record the call: pin and
@@ -56,10 +64,12 @@ export class FakeServices implements TaskBarServices {
   private current: TaskView;
   private readonly emitter = new vscode.EventEmitter<TaskView>();
   private markReady: () => void = () => undefined;
+  private readonly failing: readonly EntryMethod[];
   readonly onDidChangeView = this.emitter.event;
 
   constructor(initial: TaskView = emptyView(), options: FakeServicesOptions = {}) {
     this.current = initial;
+    this.failing = options.failing ?? [];
     this.ready = options.deferReady
       ? new Promise<void>((resolve) => {
           this.markReady = resolve;
@@ -118,23 +128,31 @@ export class FakeServices implements TaskBarServices {
   }
 
   async run(entry: TaskEntry): Promise<void> {
-    this.calls.push({ method: 'run', entry });
+    this.record('run', entry);
   }
 
   async goToDefinition(entry: TaskEntry): Promise<void> {
-    this.calls.push({ method: 'goToDefinition', entry });
+    this.record('goToDefinition', entry);
   }
 
   async revealPinComment(entry: TaskEntry): Promise<void> {
-    this.calls.push({ method: 'revealPinComment', entry });
+    this.record('revealPinComment', entry);
   }
 
   async pin(entry: TaskEntry): Promise<void> {
-    this.calls.push({ method: 'pin', entry });
+    this.record('pin', entry);
   }
 
   async unpin(entry: TaskEntry): Promise<void> {
-    this.calls.push({ method: 'unpin', entry });
+    this.record('unpin', entry);
+  }
+
+  /** Records a call, then throws for a method in `failing`. */
+  private record(method: EntryMethod, entry: TaskEntry): void {
+    this.calls.push({ method, entry });
+    if (this.failing.includes(method)) {
+      throw FAKE_FAILURE;
+    }
   }
 
   dispose(): void {

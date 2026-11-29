@@ -1,9 +1,10 @@
 import * as assert from 'node:assert/strict';
 import { COMMANDS, VSCODE_RUN_TASK_COMMAND } from '../../../src/constants';
-import { buildHoverMarkdown } from '../../../src/ui/hover';
+import type { FolderInfo, TaskItem, TaskView } from '../../../src/model';
+import { buildHoverMarkdown, HOVER_ROW_LIMIT } from '../../../src/ui/hover';
 import { escapeMarkdown } from '../../../src/ui/text';
-import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view } from './builders';
-import { autolinkStarts, commandLinks, linksTo, renderableIconIds, unescapeMarkdown } from './helpers';
+import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view, type ViewOptions } from './builders';
+import { autolinkStarts, commandLinks, EMAIL_LIKE, linksTo, renderableIconIds, unescapeMarkdown } from './helpers';
 
 /** The one tooltip of a comment pin, in the hover and in the list. */
 const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it';
@@ -108,7 +109,7 @@ describe('ui hover', () => {
       const md = buildHoverMarkdown(twoGroups).value;
       const [link] = linksTo(md, COMMANDS.unpinItem, 'file:///work/alpha|lint');
       assert.ok(link, md);
-      assert.notEqual(link.title, COMMENT_PIN_TOOLTIP);
+      assert.equal(link.title, 'Unpin');
     });
 
     it('treats an item with pinned false as unpinned even with a comment pin source', () => {
@@ -116,6 +117,22 @@ describe('ui hover', () => {
       const md = buildHoverMarkdown(view({ groups: [group(ALPHA, [], [stale])] })).value;
       assert.equal(linksTo(md, COMMANDS.pinItem, stale.entry.id).length, 1, md);
       assert.equal(linksTo(md, COMMANDS.unpinItem, stale.entry.id).length, 0, md);
+    });
+
+    for (const blank of ['', '   ']) {
+      it(`names the run link after the label when the name is ${JSON.stringify(blank)}`, () => {
+        const row = item('compile', { name: blank });
+        const md = buildHoverMarkdown(view({ groups: [group(ALPHA, [], [row])] })).value;
+        const runLinks = commandLinks(md).filter((link) => link.command === COMMANDS.runTask);
+        assert.equal(runLinks.length, 1, md);
+        assert.ok(md.includes(`[compile](${runLinks[0]?.target ?? ''}`), md);
+      });
+    }
+
+    it('trims the name in the run link', () => {
+      const row = item('compile', { name: '  Build it  ' });
+      const md = buildHoverMarkdown(view({ groups: [group(ALPHA, [], [row])] })).value;
+      assert.ok(md.includes('[Build it](command:'), md);
     });
 
     it('shows the task names and details', () => {
@@ -167,6 +184,154 @@ describe('ui hover', () => {
     it('shows no folder name without showGroupHeaders', () => {
       const v = view({ groups: [group(folder('FolderZeta'), [], [item('a')])], showGroupHeaders: false });
       assert.ok(!buildHoverMarkdown(v).value.includes('FolderZeta'));
+    });
+
+    /** Hover Markdown of a two-group view with headers, the first group in a folder called `name`. */
+    function hoverWithFolderName(name: string): string {
+      const owner = folder(name, 'file:///work/x');
+      const v = view({
+        groups: [group(owner, [], [item('a', { folder: owner })]), group(BETA, [], [item('b', { folder: BETA })])],
+        showGroupHeaders: true,
+      });
+      return buildHoverMarkdown(v).value;
+    }
+
+    it('trims the folder name in a group header', () => {
+      const md = hoverWithFolderName(' x ');
+      assert.ok(md.includes('**x**'), md);
+      assert.ok(!md.includes('** x **'), md);
+    });
+
+    it('shows Folder in bold for an empty folder name', () => {
+      const md = hoverWithFolderName('');
+      assert.ok(!md.includes('****'), md);
+      assert.ok(md.includes('**Folder**'), md);
+    });
+
+    it('shows Folder in bold for a folder name of only spaces', () => {
+      const md = hoverWithFolderName('   ');
+      assert.ok(!/\*\*\s*\*\*/.test(md), md);
+      assert.ok(md.includes('**Folder**'), md);
+    });
+  });
+
+  describe('row limit', () => {
+    /** `count` tasks named `<prefix>00`, `<prefix>01`, ... in `owner`, the first `pinned` of them pinned. */
+    function tasks(owner: FolderInfo, prefix: string, count: number, pinned = 0): { pinned: TaskItem[]; unpinned: TaskItem[] } {
+      const all = Array.from({ length: count }, (_, i) => {
+        const label = `${prefix}${String(i).padStart(2, '0')}`;
+        return i < pinned ? pinnedItem(label, { folder: owner }) : item(label, { folder: owner });
+      });
+      return { pinned: all.slice(0, pinned), unpinned: all.slice(pinned) };
+    }
+
+    /** A view with `first` tasks in ALPHA (5 of them pinned) and `second` in BETA. */
+    function bigView(first: number, second: number, options: ViewOptions = {}): TaskView {
+      const a = tasks(ALPHA, 'a', first, Math.min(5, first));
+      const b = tasks(BETA, 'b', second);
+      const groups = [group(ALPHA, a.pinned, a.unpinned), ...(second > 0 ? [group(BETA, b.pinned, b.unpinned)] : [])];
+      return view({ groups, ...options });
+    }
+
+    function runIds(md: string): unknown[] {
+      return commandLinks(md)
+        .filter((link) => link.command === COMMANDS.runTask)
+        .map((link) => (Array.isArray(link.args) ? link.args[0] : undefined));
+    }
+
+    /** The last non-empty line, without hard-break spaces and Markdown escapes. */
+    function lastLine(md: string): string {
+      const lines = md.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+      return unescapeMarkdown(lines[lines.length - 1] ?? '');
+    }
+
+    it('caps the hover at 50 rows', () => {
+      assert.equal(HOVER_ROW_LIMIT, 50);
+    });
+
+    it('shows only the first 50 rows in view order across groups', () => {
+      const v = bigView(35, 25);
+      const md = buildHoverMarkdown(v).value;
+      const ids = runIds(md);
+      assert.equal(ids.length, 50, md);
+      assert.deepEqual(
+        ids,
+        listOrder(v)
+          .slice(0, 50)
+          .map((row) => row.entry.id),
+      );
+    });
+
+    it('cuts the go to definition and pin links of hidden rows too', () => {
+      const v = bigView(35, 25);
+      const md = buildHoverMarkdown(v).value;
+      for (const row of listOrder(v).slice(50)) {
+        assert.equal(linksTo(md, COMMANDS.goToDefinition, row.entry.id).length, 0, row.entry.id);
+        assert.equal(linksTo(md, COMMANDS.pinItem, row.entry.id).length, 0, row.entry.id);
+        assert.equal(linksTo(md, COMMANDS.unpinItem, row.entry.id).length, 0, row.entry.id);
+      }
+    });
+
+    it('ends with how many tasks are hidden', () => {
+      const md = buildHoverMarkdown(bigView(35, 25)).value;
+      assert.equal(lastLine(md), '10 more tasks. Click to open the task list.', md);
+    });
+
+    it('has no command link in the line about hidden tasks', () => {
+      const md = buildHoverMarkdown(bigView(35, 25)).value;
+      const lines = md.split('\n').filter((line) => line.trim() !== '');
+      assert.equal(commandLinks(lines[lines.length - 1] ?? '').length, 0, md);
+    });
+
+    it('shows all 50 rows and no more line with exactly 50 tasks', () => {
+      const v = bigView(30, 20);
+      const md = buildHoverMarkdown(v).value;
+      assert.deepEqual(
+        runIds(md),
+        listOrder(v).map((row) => row.entry.id),
+      );
+      assert.ok(!/more task/i.test(unescapeMarkdown(md)), md);
+    });
+
+    it('says 1 more task with 51 tasks', () => {
+      const v = bigView(30, 21);
+      const md = buildHoverMarkdown(v).value;
+      assert.equal(runIds(md).length, 50, md);
+      assert.equal(lastLine(md), '1 more task. Click to open the task list.', md);
+    });
+
+    it('counts a single group the same way', () => {
+      const md = buildHoverMarkdown(bigView(53, 0)).value;
+      assert.equal(runIds(md).length, 50, md);
+      assert.equal(lastLine(md), '3 more tasks. Click to open the task list.', md);
+    });
+
+    it('shows no header for a group whose rows are all past the cap', () => {
+      const v = view({
+        groups: [
+          group(ALPHA, [], tasks(ALPHA, 'a', 50).unpinned),
+          group(folder('FolderOmega'), [], [item('late', { folder: folder('FolderOmega') })]),
+        ],
+        showGroupHeaders: true,
+      });
+      const md = buildHoverMarkdown(v).value;
+      assert.ok(!md.includes('FolderOmega'), md);
+      assert.equal(lastLine(md), '1 more task. Click to open the task list.', md);
+    });
+
+    it('keeps the header of a group cut in the middle', () => {
+      const v = bigView(45, 10, { showGroupHeaders: true });
+      const md = buildHoverMarkdown(v).value;
+      assert.ok(md.includes('**beta**'), md);
+      assert.equal(runIds(md).length, 50, md);
+    });
+
+    it('does not count empty groups', () => {
+      const a = tasks(ALPHA, 'a', 50);
+      const v = view({ groups: [group(folder('empty'), [], []), group(ALPHA, a.pinned, a.unpinned)] });
+      const md = buildHoverMarkdown(v).value;
+      assert.equal(runIds(md).length, 50, md);
+      assert.ok(!/more task/i.test(unescapeMarkdown(md)), md);
     });
   });
 
@@ -350,7 +515,7 @@ describe('ui hover', () => {
       assert.match(md, /&(?:#36|#x24|dollar);/i, md);
     });
 
-    for (const link of ['https://evil.example', 'www.evil.example', 'a@b.example']) {
+    for (const link of ['https://evil.example', 'www.evil.example', EMAIL_LIKE]) {
       it(`does not autolink ${link} in a detail`, () => {
         const md = hoverFor('Build', `see ${link} now`);
         assert.deepEqual(autolinkStarts(md), [], md);

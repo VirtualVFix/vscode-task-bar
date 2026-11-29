@@ -3,7 +3,7 @@ import { COMMANDS } from '../constants';
 import type { TaskBarServices } from '../contracts';
 import type { TaskEntry, TaskItem, TaskView } from '../model';
 import { rowIconPath, type TaskList } from './quickPick';
-import { allItems, pinAction } from './text';
+import { allItems, displayName, pinAction } from './text';
 
 /** A command handler, as passed to `registerCommand`. */
 export type CommandHandler = (...args: unknown[]) => Promise<void>;
@@ -52,7 +52,7 @@ async function unpinOrReveal(services: TaskBarServices, entry: TaskEntry): Promi
 async function pickTask(view: TaskView, pinned: boolean, placeHolder: string): Promise<TaskItem | undefined> {
   const choices: TaskChoice[] = view.groups.flatMap((group) =>
     (pinned ? group.pinned : group.unpinned).map((task) => ({
-      label: task.name,
+      label: displayName(task),
       ...(view.showGroupHeaders ? { description: group.folder.name } : {}),
       ...rowIconPath(task),
       task,

@@ -4,7 +4,7 @@ import { VSCODE_RUN_TASK_COMMAND } from '../../../src/constants';
 import type { TaskView } from '../../../src/model';
 import { buildPickItems, TaskList, type RowAction, type RowButton, type TaskPickItem } from '../../../src/ui/quickPick';
 import { ALPHA, BETA, group, item, listOrder, pinnedItem, view } from './builders';
-import { FakeServices } from './fakeServices';
+import { FAKE_FAILURE, FakeServices, type FakeServicesOptions } from './fakeServices';
 import { closeQuickOpen, delay, stubExecuteCommand, waitFor, type ExecuteCommandStub } from './helpers';
 
 type TaskRow = Extract<TaskPickItem, { type: 'task' }>;
@@ -95,6 +95,20 @@ describe('ui quick pick', () => {
       const deploy = item('deploy', { name: '$(rocket) Deploy' });
       const items = buildPickItems(view({ groups: [group(ALPHA, [], [deploy])] }));
       assert.equal(rowFor(items, deploy.entry.id).label, '$(rocket) Deploy');
+    });
+
+    for (const blank of ['', '   ']) {
+      it(`labels a row with the entry label when the name is ${JSON.stringify(blank)}`, () => {
+        const unnamed = item('compile', { name: blank });
+        const items = buildPickItems(view({ groups: [group(ALPHA, [], [unnamed])] }));
+        assert.equal(rowFor(items, unnamed.entry.id).label, 'compile');
+      });
+    }
+
+    it('trims the name in a row label', () => {
+      const spaced = item('compile', { name: '  Build it  ' });
+      const items = buildPickItems(view({ groups: [group(ALPHA, [], [spaced])] }));
+      assert.equal(rowFor(items, spaced.entry.id).label, 'Build it');
     });
 
     it('describes a row with the task detail', () => {
@@ -228,8 +242,11 @@ describe('ui quick pick', () => {
     let list: TaskList | undefined;
     let commandStub: ExecuteCommandStub | undefined;
 
-    function open(initial: TaskView = twoGroups): { list: TaskList; quickPick: vscode.QuickPick<TaskPickItem> } {
-      fake = new FakeServices(initial);
+    function open(
+      initial: TaskView = twoGroups,
+      options: FakeServicesOptions = {},
+    ): { list: TaskList; quickPick: vscode.QuickPick<TaskPickItem> } {
+      fake = new FakeServices(initial, options);
       list = new TaskList(fake);
       list.show();
       const quickPick = list.quickPick;
@@ -314,6 +331,65 @@ describe('ui quick pick', () => {
       await waitFor(() => fake.idsFor('run').length === 1, 'a task should run');
       assert.deepEqual(fake.idsFor('run'), [firstId]);
       await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+
+    /** Opens a list whose `run` rejects and accepts the first row with Enter. */
+    async function acceptFirstRowWithFailingRun(): Promise<TaskList> {
+      const { list: opened, quickPick } = open(twoGroups, { failing: ['run', 'goToDefinition'] });
+      const firstId = listOrder(twoGroups)[0]?.entry.id;
+      await waitFor(() => activeTaskId(quickPick) === firstId, 'the first row should become active');
+      await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+      await waitFor(() => fake.idsFor('run').length === 1, 'the task should be run');
+      return opened;
+    }
+
+    it('logs a failure to run the task picked with Enter', async () => {
+      await acceptFirstRowWithFailingRun();
+      await waitFor(() => fake.log.errors.includes('Task list action failed'), 'the failure should be logged');
+    });
+
+    it('passes the error of a failed run to the log', async () => {
+      await acceptFirstRowWithFailingRun();
+      await waitFor(() => fake.log.errors.length > 0, 'the failure should be logged');
+      assert.deepEqual(fake.log.errorCauses, [FAKE_FAILURE]);
+    });
+
+    it('logs a failed run once', async () => {
+      await acceptFirstRowWithFailingRun();
+      await waitFor(() => fake.log.errors.length > 0, 'the failure should be logged');
+      await delay(100);
+      assert.deepEqual(fake.log.errors, ['Task list action failed']);
+    });
+
+    it('closes the list even when running the task fails', async () => {
+      const opened = await acceptFirstRowWithFailingRun();
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+
+    it('leaves no unhandled rejection when running the task fails', async () => {
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', listener);
+      try {
+        await acceptFirstRowWithFailingRun();
+        await waitFor(() => fake.log.errors.length > 0, 'the failure should be logged');
+        await delay(100);
+        assert.ok(!unhandled.includes(FAKE_FAILURE), 'the failed run should not reject unhandled');
+      } finally {
+        process.off('unhandledRejection', listener);
+      }
+    });
+
+    it('logs nothing when running the task works', async () => {
+      const { quickPick } = open();
+      const firstId = listOrder(twoGroups)[0]?.entry.id;
+      await waitFor(() => activeTaskId(quickPick) === firstId, 'the first row should become active');
+      await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+      await waitFor(() => fake.idsFor('run').length === 1, 'a task should run');
+      await delay(100);
+      assert.deepEqual(fake.log.errors, []);
     });
 
     it('pins from the pin button and stays open', async () => {

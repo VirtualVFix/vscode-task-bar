@@ -5,6 +5,7 @@ import { COMMANDS } from '../../../src/constants';
 import {
   buttonText,
   commandUri,
+  displayName,
   escapeMarkdown,
   iconText,
   pinAction,
@@ -13,7 +14,7 @@ import {
   summaryText,
 } from '../../../src/ui/text';
 import { ALPHA, BETA, group, item, pinnedItem, view } from './builders';
-import { autolinkStarts, MARKDOWN_SPECIALS, renderableIconIds, unescapedSpecials, unescapeMarkdown } from './helpers';
+import { autolinkStarts, EMAIL_LIKE, MARKDOWN_SPECIALS, renderableIconIds, unescapedSpecials, unescapeMarkdown } from './helpers';
 
 describe('ui text', () => {
   describe('iconText', () => {
@@ -75,6 +76,41 @@ describe('ui text', () => {
 
     it('is undefined for a task without an icon that is not running', () => {
       assert.equal(rowIconId(item('build')), undefined);
+    });
+  });
+
+  describe('displayName', () => {
+    it('returns the name', () => {
+      assert.equal(displayName(item('build', { name: 'Build' })), 'Build');
+    });
+
+    it('trims the name', () => {
+      assert.equal(displayName(item('build', { name: '  Build  ' })), 'Build');
+    });
+
+    it('returns the entry label for an empty name', () => {
+      assert.equal(displayName(item('build', { name: '' })), 'build');
+    });
+
+    it('returns the entry label for a name of only spaces', () => {
+      assert.equal(displayName(item('build', { name: '   ' })), 'build');
+    });
+
+    it('returns the entry label for a name of only tabs and newlines', () => {
+      assert.equal(displayName(item('build', { name: '\t\n ' })), 'build');
+    });
+
+    it('keeps icon syntax in the name', () => {
+      assert.equal(displayName(item('deploy', { name: '$(rocket) Deploy' })), '$(rocket) Deploy');
+    });
+
+    it('keeps unicode in the name and the label', () => {
+      assert.equal(displayName(item('сборка', { name: ' 🚀 Сборка ' })), '🚀 Сборка');
+      assert.equal(displayName(item('сборка 🚀', { name: '' })), 'сборка 🚀');
+    });
+
+    it('returns the label as is, even when it has spaces around it', () => {
+      assert.equal(displayName(item(' spaced ', { name: '' })), ' spaced ');
     });
   });
 
@@ -198,7 +234,7 @@ describe('ui text', () => {
       assert.equal(unescapeMarkdown(escaped), 'costs $5 (approx)');
     });
 
-    for (const text of ['https://evil.example', 'www.evil.example', 'a@b.example', 'see HTTP://EVIL.example/x?y=1']) {
+    for (const text of ['https://evil.example', 'www.evil.example', EMAIL_LIKE, 'see HTTP://EVIL.example/x?y=1']) {
       it(`keeps ${JSON.stringify(text)} from autolinking`, () => {
         const escaped = escapeMarkdown(text);
         assert.deepEqual(autolinkStarts(escaped), [], escaped);

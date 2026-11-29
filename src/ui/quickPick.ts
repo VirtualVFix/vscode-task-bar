@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { VSCODE_RUN_TASK_COMMAND } from '../constants';
 import type { TaskBarServices } from '../contracts';
 import type { TaskItem, TaskView } from '../model';
-import { COMMENT_PIN_TOOLTIP, groupItems, pinAction, rowIconId } from './text';
+import { COMMENT_PIN_TOOLTIP, displayName, groupItems, pinAction, rowIconId } from './text';
 
 /** What a row button does. */
 export type RowAction = 'goToDefinition' | 'pin' | 'unpin' | 'revealPinComment';
@@ -51,7 +51,7 @@ function taskRow(task: TaskItem): TaskPickItem {
   return {
     type: 'task',
     task,
-    label: task.name,
+    label: displayName(task),
     ...(task.detail ? { description: task.detail } : {}),
     ...rowIconPath(task),
     buttons: buttonsFor(task),
@@ -91,9 +91,12 @@ export class TaskList implements vscode.Disposable {
 
   constructor(private readonly services: TaskBarServices) {}
 
-  private readonly logFailure = (error: unknown): void => {
-    this.services.log.error('Task list action failed', error);
-  };
+  /** Starts an async action from an event handler and logs a failure, so it never becomes an unhandled rejection. */
+  private runSafely(promise: Promise<void>): void {
+    promise.catch((error: unknown) => {
+      this.services.log.error('Task list action failed', error);
+    });
+  }
 
   /** The open QuickPick, undefined when the list is closed. */
   get quickPick(): vscode.QuickPick<TaskPickItem> | undefined {
@@ -114,11 +117,11 @@ export class TaskList implements vscode.Disposable {
       quickPick.onDidAccept(() => {
         const picked = quickPick.selectedItems[0] ?? quickPick.activeItems[0];
         if (picked) {
-          this.accept(picked).catch(this.logFailure);
+          this.runSafely(this.accept(picked));
         }
       }),
       quickPick.onDidTriggerItemButton((event) => {
-        this.triggerButton(event.item, event.button).catch(this.logFailure);
+        this.runSafely(this.triggerButton(event.item, event.button));
       }),
       quickPick.onDidHide(() => this.close()),
       // Followed only while open: the subscription goes away with the list.

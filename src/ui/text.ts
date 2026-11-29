@@ -54,6 +54,11 @@ export function allItems(view: TaskView): TaskItem[] {
   return view.groups.flatMap(groupItems);
 }
 
+/** What a task is called in lists and tooltips: its name, or the entry label when the name is blank. */
+export function displayName(item: TaskItem): string {
+  return item.name.trim() || item.entry.label;
+}
+
 /** Removes `$(icon)` syntax, for names in accessibility labels and status bar menu entries. */
 export function stripIcons(text: string): string {
   return text.replace(ANY_ICON_SYNTAX, '');
