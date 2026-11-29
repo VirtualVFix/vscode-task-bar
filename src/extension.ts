@@ -11,6 +11,9 @@ export function activate(context: vscode.ExtensionContext): TaskBarExtensionApi 
   const ui = createUi(services);
   // Disposed in this order, so the commands and the UI let go of the services before the services shut down.
   context.subscriptions.push(registerCommands(ui.handlers), ui, services);
+  if (context.extensionMode === vscode.ExtensionMode.Test) {
+    return { services, test: { workspaceState: context.workspaceState, ui } };
+  }
   return { services };
 }
 
