@@ -1,8 +1,15 @@
 # Task Bar
 
+[![Version](https://img.shields.io/github/package-json/v/VirtualVFix/vscode-task-bar?label=version)](CHANGELOG.md)
+[![Language](https://img.shields.io/badge/language-TypeScript-3178C6?logo=typescript&logoColor=white)](https://github.com/VirtualVFix/vscode-task-bar)
+[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.81.0-007ACC)](https://code.visualstudio.com/)
+[![License](https://img.shields.io/github/license/VirtualVFix/vscode-task-bar)](LICENSE)
+
 **Project files**:
 
 > [CHANGELOG.md](CHANGELOG.md): what changed in each version
+> [docs/agents-task-bar.md](docs/agents-task-bar.md): how AI agents should write tasks.json for Task Bar
+> [docs/release-task-bar.md](docs/release-task-bar.md): CI, version bumps and releases
 > [LICENSE](LICENSE): MIT license
 
 Task Bar puts the tasks of every folder in your workspace into the VS Code status bar. One main item opens a grouped task list. Tasks you pin also get a status bar button of their own. It works with one folder and with multi-root workspaces, and it replaces the Tasks extension (`actboy168.tasks`). The `options.statusbar` blocks you wrote for Tasks keep working.
@@ -19,7 +26,7 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 Task Bar needs VS Code 1.81 or newer and a trusted workspace. Install it from the `.vsix` file:
 
 ```sh
-code --install-extension vscode-task-bar-0.1.0.vsix
+code --install-extension vscode-task-bar-<version>.vsix
 ```
 
 To build the `.vsix` from the source:
@@ -362,6 +369,19 @@ Task Bar writes to the Task Bar channel in the Output panel. It logs:
 - task names that VS Code has more than once in one folder
 
 These warnings show once until you run `Task Bar: Refresh Tasks`. Two kinds repeat on every try: a task that can't run (VS Code has no task with its name, or it fails to start) logs a warning and shows a notification, and a command argument that matches no task logs a warning.
+
+## For AI agents
+[docs/agents-task-bar.md](docs/agents-task-bar.md) tells coding agents (Claude Code, Codex, Copilot and others) how to write `tasks.json` for Task Bar: short labels, a `detail` on every task, icons, which tasks to pin and how, warning colors for risky tasks, and hidden helper tasks.
+
+An agent reads it when your project points to it. Add this to your project's `AGENTS.md` or `CLAUDE.md`:
+
+```md
+## VS Code tasks
+When you add or edit tasks in `.vscode/tasks.json`, follow
+https://github.com/VirtualVFix/vscode-task-bar/blob/main/docs/agents-task-bar.md
+```
+
+Agents that can't fetch web pages need the text itself: copy the guide's Rules, Icons and Checklist sections into the same file instead.
 
 ## Limits
 Most of these come from what VS Code lets an extension do.

@@ -10,6 +10,11 @@ All notable changes to Task Bar are listed here, newest first.
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
+## Unreleased
+- Adds `docs/agents-task-bar.md`, a guide that tells AI coding agents how to write `tasks.json` for Task Bar.
+- README: version, language, VS Code and license badges, and a For AI agents section.
+- CI on GitHub Actions, and a release workflow that bumps the version and publishes releases.
+
 ## 0.1.1
 - Adds the extension icon.
 
