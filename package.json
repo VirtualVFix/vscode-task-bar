@@ -58,7 +58,7 @@
       },
       {
         "command": "taskBar.refresh",
-        "title": "Refresh",
+        "title": "Refresh Tasks",
         "category": "Task Bar",
         "icon": "$(refresh)"
       },
