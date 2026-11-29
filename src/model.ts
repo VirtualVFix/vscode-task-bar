@@ -1,0 +1,214 @@
+// Shared types for every section. Owned by the manager: ask before changing anything here.
+// No `vscode` import: the core modules and the unit tests use this file too.
+
+export type SortMode = 'tasksJson' | 'alphabetical' | 'recent' | 'custom';
+export type Scope = 'all' | 'current';
+export type OpenOn = 'click' | 'hover' | 'commandPalette';
+export type StatusBarItemsMode = 'pinned' | 'all';
+
+/** Folder key of the pseudo-folder that holds the tasks of the `.code-workspace` file. */
+export const WORKSPACE_FOLDER_KEY = '$workspace';
+
+/** Display name of the `.code-workspace` group. */
+export const WORKSPACE_GROUP_NAME = 'Workspace';
+
+/** Builds the id of a task. Labels are unique per folder, so this is unique per window. */
+export function taskId(folderKey: string, label: string): string {
+  return `${folderKey}|${label}`;
+}
+
+/** A task icon as written in tasks.json: `{ "id": "beaker", "color": "terminal.ansiGreen" }`. */
+export interface TaskIcon {
+  id: string;
+  /** Theme color ID. */
+  color?: string;
+}
+
+/** How a button looks. A missing field falls back to the next source. */
+export interface StatusBarLook {
+  /** May contain `$(icon)` syntax. */
+  label?: string;
+  icon?: TaskIcon;
+  /** `#RRGGBB` or a theme color ID. */
+  color?: string;
+  /** Only `statusBarItem.errorBackground` and `statusBarItem.warningBackground` render. */
+  backgroundColor?: string;
+}
+
+/**
+ * `options.statusbar` of one task, deep-merged in this order, later wins:
+ * file-level `options`, the file-level platform block, the task, the task's platform block.
+ */
+export interface StatusBarOptions extends StatusBarLook {
+  hide?: boolean;
+  detail?: string;
+  /** Regular expression tested against the active editor's file path. */
+  filePattern?: string;
+  /** Overrides while the task runs. */
+  running?: StatusBarLook;
+}
+
+export type PinSource = 'comment' | 'state';
+
+/** 0-based, like `vscode.Position`. */
+export interface Position {
+  line: number;
+  character: number;
+}
+
+/** A `// @tasks.pin` or `// @tasks.pin=<name>` comment on the line right above a task object. */
+export interface PinComment {
+  /** The `<name>` part, trimmed. Undefined for a bare `// @tasks.pin` or an empty name. */
+  name?: string;
+  /** Where the comment starts. */
+  position: Position;
+}
+
+/** Where a task file comes from. The integration layer builds it, the parser copies it into each entry. */
+export interface TaskFileSource {
+  /** `folder.uri.toString()`, or WORKSPACE_FOLDER_KEY for the `.code-workspace` file. */
+  folderKey: string;
+  /** URI string of the file itself, used by "Go to definition". */
+  fileUri: string;
+  /** `tasksJson`: tasks in the root `tasks` array. `workspaceFile`: tasks in `tasks.tasks`. */
+  kind: 'tasksJson' | 'workspaceFile';
+  /** Which platform block (`windows`, `osx`, `linux`) applies. */
+  platform: 'windows' | 'osx' | 'linux';
+}
+
+/** One task object from a task file. Hidden tasks are included with `hidden: true`. */
+export interface TaskEntry {
+  /** `taskId(folderKey, label)`. */
+  id: string;
+  /** The real `label`. Tasks run and match by it. */
+  label: string;
+  folderKey: string;
+  fileUri: string;
+  /** Index in the file's task array, 0-based, counting every element. Defines `tasksJson` order. */
+  index: number;
+  /** Start of the `"label"` property name. "Go to definition" puts the cursor here. */
+  labelPosition: Position;
+  type?: string;
+  /** The task's own `detail`. */
+  detail?: string;
+  /** The task's own `icon`. */
+  icon?: TaskIcon;
+  /** `hide: true` or `options.statusbar.hide: true`. */
+  hidden: boolean;
+  statusBar: StatusBarOptions;
+  pinComment?: PinComment;
+}
+
+export interface ParseWarning {
+  message: string;
+  position?: Position;
+}
+
+export interface ParseResult {
+  /** In file order, duplicates of an earlier label in the same file dropped. */
+  entries: TaskEntry[];
+  /** Parse errors, duplicate labels, tasks without a label, pin comments not above a task. */
+  warnings: ParseWarning[];
+}
+
+export interface FolderInfo {
+  /** Same as `TaskEntry.folderKey`. */
+  key: string;
+  /** Folder name, or WORKSPACE_GROUP_NAME. */
+  name: string;
+  kind: 'folder' | 'workspace';
+}
+
+export interface Settings {
+  scope: Scope;
+  openOn: OpenOn;
+  listSort: SortMode;
+  pinnedSort: SortMode;
+  /** `taskBar.customOrder` per folder key. The workspace group uses the workspace-level value. */
+  customOrder: Readonly<Record<string, readonly string[]>>;
+  statusBarItems: StatusBarItemsMode;
+  /** Most task buttons, `null` for no limit. */
+  statusBarLimit: number | null;
+  /** `taskBar.statusBar.label`, the main item's text. */
+  mainLabel: string;
+  /** `taskBar.statusBar.color`, the main item's color. Empty for the theme default. */
+  mainColor: string;
+  /** `taskBar.statusBar.defaultColor`. Empty for the theme default. */
+  defaultColor: string;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  scope: 'all',
+  openOn: 'click',
+  listSort: 'tasksJson',
+  pinnedSort: 'tasksJson',
+  customOrder: {},
+  statusBarItems: 'pinned',
+  statusBarLimit: null,
+  mainLabel: '$(checklist) Tasks',
+  mainColor: '',
+  defaultColor: '',
+};
+
+/** Everything `buildView` needs. The integration layer gathers it on each refresh. */
+export interface ViewInput {
+  /** Workspace folders in workspace order, then the Workspace pseudo-folder if the file has tasks. */
+  folders: readonly FolderInfo[];
+  /** Entries of every task file, hidden ones included. */
+  entries: readonly TaskEntry[];
+  /** Ids pinned from the UI. Ids with no matching entry are ignored. */
+  statePins: ReadonlySet<string>;
+  /** Ids of running tasks. */
+  running: ReadonlySet<string>;
+  /** Last start time per id, ms since epoch. */
+  history: Readonly<Record<string, number>>;
+  /** Folder key of the current project. Undefined when the window has no folder. */
+  currentFolderKey?: string;
+  /** File path (`uri.fsPath`) of the active editor. Undefined with no editor. */
+  activeFilePath?: string;
+  settings: Settings;
+}
+
+/** A task ready to render, every fallback and running override applied. */
+export interface TaskItem {
+  entry: TaskEntry;
+  /** Running: `running.label`, else pin name, else `options.statusbar.label`, else `label`. May contain `$(icon)`. */
+  name: string;
+  /** Running: `running.icon`, else `options.statusbar.icon`, else the task's `icon`. */
+  icon?: TaskIcon;
+  /** `options.statusbar.detail`, else the task's `detail`. Row description and button tooltip. */
+  detail?: string;
+  pinned: boolean;
+  /** `comment` wins when a task is pinned both ways. */
+  pinSource?: PinSource;
+  running: boolean;
+  /** Running: `running.color`, else `options.statusbar.color`, else `icon.color`, else `defaultColor`. Undefined when all are empty. */
+  color?: string;
+  /** Running: `running.backgroundColor`, else `options.statusbar.backgroundColor`. */
+  backgroundColor?: string;
+}
+
+export interface TaskGroup {
+  folder: FolderInfo;
+  /** Sorted by `pinnedSort`. */
+  pinned: TaskItem[];
+  /** Sorted by `listSort`. */
+  unpinned: TaskItem[];
+}
+
+/** What the UI renders. Rebuilt on every refresh. */
+export interface TaskView {
+  /** Groups of the task list in folder order, hidden tasks and scope applied, empty groups dropped. */
+  groups: TaskGroup[];
+  /** True with two or more groups. */
+  showGroupHeaders: boolean;
+  /** Task buttons in status bar order, `filePattern` and `statusBarLimit` applied. */
+  buttons: TaskItem[];
+  /** Invalid `filePattern` values and other problems found while building. */
+  warnings: string[];
+  settings: Settings;
+}
+
+export function emptyView(settings: Settings = DEFAULT_SETTINGS): TaskView {
+  return { groups: [], showGroupHeaders: false, buttons: [], warnings: [], settings };
+}

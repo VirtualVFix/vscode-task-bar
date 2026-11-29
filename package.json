@@ -1,0 +1,259 @@
+{
+  "name": "vscode-task-bar",
+  "displayName": "Task Bar",
+  "description": "Puts the tasks of every project in the workspace into the status bar: one item with a grouped task list, plus a button for each pinned task.",
+  "version": "0.1.0",
+  "publisher": "virtualvfix",
+  "author": "Mr.ToxFox",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/VirtualVFix/vscode-task-bar"
+  },
+  "bugs": {
+    "url": "https://github.com/VirtualVFix/vscode-task-bar/issues"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "tasks",
+    "status bar",
+    "statusbar",
+    "multi-root",
+    "pin"
+  ],
+  "engines": {
+    "vscode": "^1.81.0"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Tasks can't run in Restricted Mode, so Task Bar stays off there."
+    }
+  },
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "taskBar.showTasks",
+        "title": "Show Tasks",
+        "category": "Task Bar",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "taskBar.pinTask",
+        "title": "Pin Task...",
+        "category": "Task Bar",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "taskBar.unpinTask",
+        "title": "Unpin Task...",
+        "category": "Task Bar",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "taskBar.refresh",
+        "title": "Refresh",
+        "category": "Task Bar",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "taskBar.runTask",
+        "title": "Run Task",
+        "category": "Task Bar"
+      },
+      {
+        "command": "taskBar.goToDefinition",
+        "title": "Go to Task Definition",
+        "category": "Task Bar"
+      },
+      {
+        "command": "taskBar.pinItem",
+        "title": "Pin",
+        "category": "Task Bar"
+      },
+      {
+        "command": "taskBar.unpinItem",
+        "title": "Unpin",
+        "category": "Task Bar"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "taskBar.runTask",
+          "when": "false"
+        },
+        {
+          "command": "taskBar.goToDefinition",
+          "when": "false"
+        },
+        {
+          "command": "taskBar.pinItem",
+          "when": "false"
+        },
+        {
+          "command": "taskBar.unpinItem",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Task Bar",
+      "properties": {
+        "taskBar.scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "current"
+          ],
+          "enumDescriptions": [
+            "Show tasks from every folder of the workspace.",
+            "Show tasks only from the folder of the file in the active editor. Pinned buttons stay visible."
+          ],
+          "default": "all",
+          "markdownDescription": "Which projects the task list and the `items: all` buttons show tasks from. Pinned buttons always stay in the status bar."
+        },
+        "taskBar.list.openOn": {
+          "type": "string",
+          "enum": [
+            "click",
+            "hover",
+            "commandPalette"
+          ],
+          "enumDescriptions": [
+            "Clicking the main status bar item opens the task list. Hovering shows a short tooltip.",
+            "Hovering the main status bar item shows the task list in its tooltip. Clicking opens the task list.",
+            "No main status bar item. Open the task list with the `Task Bar: Show Tasks` command or a keybinding."
+          ],
+          "default": "click",
+          "markdownDescription": "How the task list opens. `Task Bar: Show Tasks` opens it in every mode."
+        },
+        "taskBar.list.sort": {
+          "type": "string",
+          "enum": [
+            "tasksJson",
+            "alphabetical",
+            "recent",
+            "custom"
+          ],
+          "enumDescriptions": [
+            "The order of the tasks in tasks.json.",
+            "Alphabetical by the shown name.",
+            "Most recently run first.",
+            "The order in `taskBar.customOrder`, then the rest in tasks.json order."
+          ],
+          "default": "tasksJson",
+          "markdownDescription": "Order of the unpinned tasks inside each group of the task list."
+        },
+        "taskBar.pinned.sort": {
+          "type": "string",
+          "enum": [
+            "tasksJson",
+            "alphabetical",
+            "recent",
+            "custom"
+          ],
+          "enumDescriptions": [
+            "The order of the tasks in tasks.json.",
+            "Alphabetical by the shown name.",
+            "Most recently run first.",
+            "The order in `taskBar.customOrder`, then the rest in tasks.json order."
+          ],
+          "default": "tasksJson",
+          "markdownDescription": "Order of the pinned tasks inside each group of the task list and of their status bar buttons."
+        },
+        "taskBar.customOrder": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "Task labels in the order used by the `custom` sort. Set it per folder. Tasks that aren't listed follow in tasks.json order."
+        },
+        "taskBar.statusBar.items": {
+          "type": "string",
+          "enum": [
+            "pinned",
+            "all"
+          ],
+          "enumDescriptions": [
+            "Only pinned tasks get their own status bar button.",
+            "Every task that isn't hidden gets its own status bar button."
+          ],
+          "default": "pinned",
+          "markdownDescription": "Which tasks get their own status bar button."
+        },
+        "taskBar.statusBar.limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "default": null,
+          "markdownDescription": "Most task buttons to show in the status bar. Tasks past the limit stay in the task list. `null` means no limit."
+        },
+        "taskBar.statusBar.label": {
+          "type": "string",
+          "default": "$(checklist) Tasks",
+          "markdownDescription": "Text of the main status bar item. Supports `$(icon)` syntax."
+        },
+        "taskBar.statusBar.color": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Color of the main status bar item: `#RRGGBB` or a theme color ID. Empty uses the theme's default."
+        },
+        "taskBar.statusBar.defaultColor": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Button color for tasks that set no `options.statusbar.color` and no icon color: `#RRGGBB` or a theme color ID."
+        }
+      }
+    },
+    "jsonValidation": [
+      {
+        "fileMatch": "tasks.json",
+        "url": "./schemas/tasks.schema.json"
+      },
+      {
+        "fileMatch": "*.code-workspace",
+        "url": "./schemas/code-workspace.schema.json"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run bundle -- --production",
+    "bundle": "node esbuild.js",
+    "compile": "tsc -p . && node esbuild.js",
+    "watch": "tsc -p . --watch",
+    "typecheck": "tsc -p . --noEmit",
+    "lint": "eslint src test",
+    "test:unit": "tsc -p . && mocha \"out/test/unit/**/*.test.js\"",
+    "test:integration": "npm run compile && vscode-test",
+    "test": "npm run test:unit && npm run test:integration",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "jsonc-parser": "^3.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^20.19.0",
+    "@types/vscode": "~1.81.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "mocha": "^11.7.6",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}

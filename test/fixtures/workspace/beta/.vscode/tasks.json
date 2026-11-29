@@ -1,0 +1,94 @@
+{
+  // Written for the reference extension (actboy168.tasks): options.statusbar in every shape it supports.
+  "version": "2.0.0",
+  "options": {
+    "statusbar": {
+      "color": "#22C1D6"
+    }
+  },
+  "tasks": [
+    {
+      "label": "lint",
+      "type": "shell",
+      "command": "echo lint beta",
+      "options": {
+        "statusbar": {
+          "label": "$(beaker) lint",
+          "detail": "Lint beta"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "deploy",
+      "type": "shell",
+      "command": "echo deploy beta",
+      "options": {
+        "statusbar": {
+          "color": "#FF0000",
+          "backgroundColor": "statusBarItem.warningBackground"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "hidden by statusbar",
+      "type": "shell",
+      "command": "echo hidden",
+      "options": {
+        "statusbar": {
+          "hide": true
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "test current file",
+      "type": "shell",
+      "command": "echo test current file",
+      "options": {
+        "statusbar": {
+          "filePattern": "test_.*\\.txt$"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "bad pattern",
+      "type": "shell",
+      "command": "echo bad pattern",
+      "options": {
+        "statusbar": {
+          "filePattern": "(["
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "watch",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "setTimeout(() => {}, 4000)"],
+      "options": {
+        "statusbar": {
+          "running": {
+            "label": "watching",
+            "icon": { "id": "eye" },
+            "color": "#00FF00",
+            "backgroundColor": "statusBarItem.errorBackground"
+          }
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "platform",
+      "type": "shell",
+      "command": "echo platform",
+      "windows": { "options": { "statusbar": { "label": "windows label" } } },
+      "osx": { "options": { "statusbar": { "label": "mac label" } } },
+      "linux": { "options": { "statusbar": { "label": "linux label" } } },
+      "problemMatcher": []
+    }
+  ]
+}

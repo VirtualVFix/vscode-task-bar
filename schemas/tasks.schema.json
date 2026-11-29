@@ -1,0 +1,103 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Adds Task Bar's options.statusbar to tasks.json. VS Code merges this with its own tasks schema.",
+  "definitions": {
+    "label": {
+      "type": "string",
+      "description": "Text of the task's status bar button and its name in the Task Bar list. Supports $(icon) syntax: https://code.visualstudio.com/api/references/icons-in-labels"
+    },
+    "icon": {
+      "type": "object",
+      "description": "Icon of the task's button and list row.",
+      "properties": {
+        "id": {
+          "type": ["string", "null"],
+          "description": "Codicon ID, for example \"beaker\"."
+        },
+        "color": {
+          "type": ["string", "null"],
+          "description": "Theme color ID of the icon, for example \"terminal.ansiGreen\"."
+        }
+      }
+    },
+    "color": {
+      "type": "string",
+      "description": "Text color of the task's button: #RRGGBB or a theme color ID. https://code.visualstudio.com/api/references/theme-color"
+    },
+    "backgroundColor": {
+      "type": "string",
+      "enum": ["statusBarItem.errorBackground", "statusBarItem.warningBackground"],
+      "markdownDescription": "Background of the task's button. VS Code renders only `statusBarItem.errorBackground` and `statusBarItem.warningBackground`."
+    },
+    "look": {
+      "type": "object",
+      "properties": {
+        "label": { "$ref": "#/definitions/label" },
+        "icon": { "$ref": "#/definitions/icon" },
+        "color": { "$ref": "#/definitions/color" },
+        "backgroundColor": { "$ref": "#/definitions/backgroundColor" }
+      }
+    },
+    "statusbar": {
+      "type": "object",
+      "description": "How Task Bar shows this task.",
+      "properties": {
+        "label": { "$ref": "#/definitions/label" },
+        "icon": { "$ref": "#/definitions/icon" },
+        "color": { "$ref": "#/definitions/color" },
+        "backgroundColor": { "$ref": "#/definitions/backgroundColor" },
+        "detail": {
+          "type": "string",
+          "description": "Tooltip of the task's button and description of its list row."
+        },
+        "hide": {
+          "type": "boolean",
+          "default": true,
+          "description": "Hides the task from the Task Bar list and the status bar."
+        },
+        "filePattern": {
+          "type": "string",
+          "description": "Regular expression tested against the active editor's file path. The button shows only while it matches. Leave it out to always show the button."
+        },
+        "running": {
+          "description": "Label, icon and colors used while the task runs.",
+          "$ref": "#/definitions/look"
+        }
+      }
+    },
+    "options": {
+      "type": "object",
+      "properties": {
+        "statusbar": { "$ref": "#/definitions/statusbar" }
+      }
+    },
+    "platformOptions": {
+      "type": "object",
+      "properties": {
+        "options": { "$ref": "#/definitions/options" }
+      }
+    },
+    "tasks": {
+      "type": "object",
+      "properties": {
+        "options": { "$ref": "#/definitions/options" },
+        "windows": { "$ref": "#/definitions/platformOptions" },
+        "osx": { "$ref": "#/definitions/platformOptions" },
+        "linux": { "$ref": "#/definitions/platformOptions" },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "options": { "$ref": "#/definitions/options" },
+              "windows": { "$ref": "#/definitions/platformOptions" },
+              "osx": { "$ref": "#/definitions/platformOptions" },
+              "linux": { "$ref": "#/definitions/platformOptions" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$ref": "#/definitions/tasks"
+}

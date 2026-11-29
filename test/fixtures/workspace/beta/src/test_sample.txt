@@ -1,0 +1,1 @@
+beta test file, matches the filePattern of "test current file"

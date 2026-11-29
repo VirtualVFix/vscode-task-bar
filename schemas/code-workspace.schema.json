@@ -1,0 +1,8 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Adds Task Bar's options.statusbar to the tasks section of a .code-workspace file.",
+  "type": "object",
+  "properties": {
+    "tasks": { "$ref": "tasks.schema.json#/definitions/tasks" }
+  }
+}

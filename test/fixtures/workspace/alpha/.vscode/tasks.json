@@ -1,0 +1,57 @@
+{
+  // Plain tasks, pin comments and edge cases for the parser.
+  "version": "2.0.0",
+  "tasks": [
+    // @tasks.pin
+    {
+      "label": "build",
+      "type": "shell",
+      "command": "echo build alpha",
+      "detail": "Build alpha",
+      "icon": { "id": "tools", "color": "terminal.ansiGreen" },
+      "problemMatcher": []
+    },
+    {
+      "label": "test",
+      "type": "shell",
+      "command": "echo test alpha",
+      "problemMatcher": []
+    },
+    // @tasks.pin=all tests
+    {
+      "label": "Run whole test suite",
+      "type": "shell",
+      "command": "echo all tests",
+      "problemMatcher": []
+    },
+    {
+      "label": "long",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "setTimeout(() => {}, 4000)"],
+      "detail": "Runs for four seconds",
+      "problemMatcher": []
+    },
+    {
+      "label": "secret",
+      "type": "shell",
+      "command": "echo hidden",
+      "hide": true,
+      "problemMatcher": []
+    },
+    // @tasks.pin
+    // This note sits between the pin comment and the task, so the pin is ignored.
+    {
+      "label": "misplaced pin",
+      "type": "shell",
+      "command": "echo misplaced",
+      "problemMatcher": []
+    },
+    {
+      "label": "test",
+      "type": "shell",
+      "command": "echo duplicate label, ignored",
+      "problemMatcher": []
+    }
+  ]
+}
