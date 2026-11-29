@@ -464,7 +464,7 @@ describe('ui quick pick', () => {
       const { quickPick } = open();
       const order = listOrder(twoGroups).map((i) => i.entry.id);
       await waitFor(() => activeTaskId(quickPick) === order[0], 'the first row should become active');
-      await vscode.commands.executeCommand('quickInput.next');
+      await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
       await waitFor(() => activeTaskId(quickPick) === order[1], 'the second row should become active');
       const target = order[1];
       const added = pinnedItem('aaa', { name: 'Added first' });
