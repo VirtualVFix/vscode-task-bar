@@ -9,7 +9,8 @@ const { Workspace, WorkspaceFolder } = vscode.ConfigurationTarget;
 function withoutCustomOrder(settings: Settings): Omit<Settings, 'customOrder'> {
   return {
     scope: settings.scope,
-    openOn: settings.openOn,
+    openOnClick: settings.openOnClick,
+    showMainItem: settings.showMainItem,
     listSort: settings.listSort,
     pinnedSort: settings.pinnedSort,
     statusBarItems: settings.statusBarItems,
@@ -69,7 +70,8 @@ describe('services: settings', () => {
     await harness.startLoaded();
     const before = harness.core.viewInputs.length;
     await harness.settings.set('scope', 'current', Workspace);
-    await harness.settings.set('list.openOn', 'hover', Workspace);
+    await harness.settings.set('list.openOnClick', 'quickPick', Workspace);
+    await harness.settings.set('statusBar.showMainItem', false, Workspace);
     await harness.settings.set('pinned.sort', 'recent', Workspace);
     await harness.settings.set('statusBar.items', 'all', Workspace);
     await harness.settings.set('statusBar.limit', 2, Workspace);
@@ -79,7 +81,8 @@ describe('services: settings', () => {
     const input = await harness.nextInput((i) => i.settings.defaultColor === 'terminal.ansiRed', 'the last setting should arrive', CHANGE_TIMEOUT_MS, before);
     assert.deepEqual(withoutCustomOrder(input.settings), {
       scope: 'current',
-      openOn: 'hover',
+      openOnClick: 'quickPick',
+      showMainItem: false,
       listSort: 'tasksJson',
       pinnedSort: 'recent',
       statusBarItems: 'all',
@@ -116,6 +119,34 @@ describe('services: settings', () => {
     const before = harness.core.viewInputs.length;
     await harness.settings.set('statusBar.label', 42, Workspace);
     await harness.nextInput((i) => i.settings.mainLabel === DEFAULT_SETTINGS.mainLabel, 'a number label should fall back to the default', CHANGE_TIMEOUT_MS, before);
+  });
+
+  it('falls back to statusBar for an openOnClick value outside the enum', async () => {
+    await changeAndWait('list.openOnClick', 'quickPick', Workspace, (i) => i.settings.openOnClick === 'quickPick', 'a valid openOnClick should arrive first');
+    const before = harness.core.viewInputs.length;
+    await harness.settings.set('list.openOnClick', 'hover', Workspace);
+    await harness.nextInput((i) => i.settings.openOnClick === 'statusBar', 'openOnClick hover should fall back to statusBar', CHANGE_TIMEOUT_MS, before);
+  });
+
+  it('falls back to statusBar for an openOnClick value of the wrong type', async () => {
+    await changeAndWait('list.openOnClick', 'quickPick', Workspace, (i) => i.settings.openOnClick === 'quickPick', 'a valid openOnClick should arrive first');
+    const before = harness.core.viewInputs.length;
+    await harness.settings.set('list.openOnClick', 3, Workspace);
+    await harness.nextInput((i) => i.settings.openOnClick === 'statusBar', 'a number openOnClick should fall back to statusBar', CHANGE_TIMEOUT_MS, before);
+  });
+
+  it('falls back to true for a showMainItem string', async () => {
+    await changeAndWait('statusBar.showMainItem', false, Workspace, (i) => !i.settings.showMainItem, 'showMainItem false should arrive first');
+    const before = harness.core.viewInputs.length;
+    await harness.settings.set('statusBar.showMainItem', 'false', Workspace);
+    await harness.nextInput((i) => i.settings.showMainItem, "showMainItem 'false' should fall back to true", CHANGE_TIMEOUT_MS, before);
+  });
+
+  it('falls back to true for a showMainItem number', async () => {
+    await changeAndWait('statusBar.showMainItem', false, Workspace, (i) => !i.settings.showMainItem, 'showMainItem false should arrive first');
+    const before = harness.core.viewInputs.length;
+    await harness.settings.set('statusBar.showMainItem', 0, Workspace);
+    await harness.nextInput((i) => i.settings.showMainItem, 'showMainItem 0 should fall back to true', CHANGE_TIMEOUT_MS, before);
   });
 
   it('reads customOrder per folder', async () => {

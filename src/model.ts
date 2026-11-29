@@ -3,7 +3,8 @@
 
 export type SortMode = 'tasksJson' | 'alphabetical' | 'recent' | 'custom';
 export type Scope = 'all' | 'current';
-export type OpenOn = 'click' | 'hover' | 'commandPalette';
+/** Where a click on the main item opens the task list. A hover always shows it above the item. */
+export type ClickTarget = 'statusBar' | 'quickPick';
 export type StatusBarItemsMode = 'pinned' | 'all';
 
 /** Folder key of the pseudo-folder that holds the tasks of the `.code-workspace` file. */
@@ -121,7 +122,10 @@ export interface FolderInfo {
 
 export interface Settings {
   scope: Scope;
-  openOn: OpenOn;
+  /** `taskBar.list.openOnClick`. */
+  openOnClick: ClickTarget;
+  /** `taskBar.statusBar.showMainItem`. False: no main item, only task buttons. */
+  showMainItem: boolean;
   listSort: SortMode;
   pinnedSort: SortMode;
   /** `taskBar.customOrder` per folder key. The workspace group uses the workspace-level value. */
@@ -139,7 +143,8 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   scope: 'all',
-  openOn: 'click',
+  openOnClick: 'statusBar',
+  showMainItem: true,
   listSort: 'tasksJson',
   pinnedSort: 'tasksJson',
   customOrder: {},

@@ -38,7 +38,7 @@ npm run package
 
 ## What it does
 - Reads `.vscode/tasks.json` of every workspace folder, and the `tasks` section of the `.code-workspace` file.
-- Shows one main item in the status bar. A click opens the task list, a hover can show the list in a tooltip.
+- Shows one main item in the status bar. A hover shows the task list above it. A click expands the same list, or opens it as a QuickPick, as you choose. The item can be hidden.
 - Groups the list by folder, with pinned tasks first. Sorting and a scope filter are settings.
 - Gives each pinned task a status bar button with its own text, icon and colors.
 - Shows a spinner on the row and the button while a task runs.
@@ -48,7 +48,7 @@ The main item and the pinned task buttons. `dev` is running, `deploy` has a warn
 
 ![The Tasks item and pinned task buttons in the status bar](docs/images/status-bar.png)
 
-The task list in the main item's tooltip, grouped by folder, with Go to Definition and Pin links on each row:
+The task list above the main item, on hover or click, grouped by folder, with Go to Definition and Pin links on each row:
 
 ![The task list above the Tasks item](docs/images/task-list-above-item.png)
 
@@ -59,7 +59,7 @@ The task list in the main item's tooltip, grouped by folder, with Go to Definiti
 - Tasks without a label are skipped, which Tasks didn't do. The setting names and the command ids changed. The Limits and Moving from Tasks sections below list them.
 
 ## The task list
-The list opens as a QuickPick at the top of the window. Type to filter by name or detail.
+The QuickPick opens at the top of the window. Type to filter by name or detail. The list above the main item has the same groups and rows, see Opening the list.
 
 ![The task list as a QuickPick, grouped by folder](docs/images/task-list.png)
 
@@ -81,15 +81,20 @@ Each row shows the task's icon, its name, and its detail as a description. The i
 Row buttons show only on the row under the mouse, and the keyboard can't reach them. Use `Task Bar: Pin Task...` and `Task Bar: Unpin Task...` to pin from the keyboard.
 
 ### Opening the list
-`taskBar.list.openOn` picks how the list opens.
+A hover over the main item always shows the task list above it. Click a name to run the task, and use the icons for Go to Definition and pin or unpin. A plain mouse hover hides when you press a key.
+
+`taskBar.list.openOnClick` picks what a click on the main item, or Enter on the focused item, does.
 
 | Value | Behavior |
 |-------|----------|
-| `click` | A click on the main item opens the list. A hover shows a short tooltip, for example "Task Bar: 5 tasks, 1 running". This is the default |
-| `hover` | A hover shows the list in the tooltip. Click a name to run the task, use the icons for Go to Definition and pin or unpin. A click on the main item opens the QuickPick |
-| `commandPalette` | No main item. Task buttons stay. Open the list with `Task Bar: Show Tasks` or a keybinding |
+| `statusBar` | The same list expands right above the item. It stays open until you press Escape or click elsewhere, and Tab moves through its links. This is the default |
+| `quickPick` | The searchable QuickPick opens at the top of the window |
 
-`Task Bar: Show Tasks` opens the QuickPick in every mode. In `hover` mode the tooltip lists at most 50 tasks. A last line tells how many more there are.
+`taskBar.statusBar.showMainItem` set to `false` hides the main item. The task buttons stay. Open the list with `Task Bar: Show Tasks` or a keybinding.
+
+`Task Bar: Show Tasks` always opens the QuickPick. The list above the item shows at most 50 tasks. Its last line tells how many more there are, with a "Show all tasks" link that opens the QuickPick.
+
+On a VS Code build without the `workbench.action.showHover` command, `statusBar` falls back to the QuickPick. Task Bar checks for the command once at startup. VS Code 1.81 doesn't have it.
 
 ### Scope
 `taskBar.scope` set to `current` limits the list, and the buttons of `taskBar.statusBar.items: all`, to the current folder. The current folder holds the file in the active editor. With no editor, or a file outside every folder, it is the first folder. The Workspace group and every pinned button stay visible.
@@ -292,12 +297,13 @@ A file-level `options.statusbar.hide` set to `true` hides every task of the file
 | Setting | Values | Default | What it does |
 |---------|--------|---------|--------------|
 | `taskBar.scope` | `all`, `current` | `all` | `all` shows the tasks of every folder. `current` shows the current folder and the Workspace group. Pinned buttons stay either way |
-| `taskBar.list.openOn` | `click`, `hover`, `commandPalette` | `click` | How the task list opens |
+| `taskBar.list.openOnClick` | `statusBar`, `quickPick` | `statusBar` | What a click on the main item does. `statusBar` expands the list above the item, `quickPick` opens the QuickPick. A hover always shows the list |
 | `taskBar.list.sort` | `tasksJson`, `alphabetical`, `recent`, `custom` | `tasksJson` | Order of the unpinned tasks inside each group |
 | `taskBar.pinned.sort` | `tasksJson`, `alphabetical`, `recent`, `custom` | `tasksJson` | Order of the pinned tasks inside each group, and of their buttons |
 | `taskBar.customOrder` | array of task labels | `[]` | Order for the `custom` sort. Resource-scoped, so each folder can set its own. Unlisted tasks follow in file order |
 | `taskBar.statusBar.items` | `pinned`, `all` | `pinned` | `pinned` gives a button to pinned tasks only. `all` gives one to every task that isn't hidden |
 | `taskBar.statusBar.limit` | whole number from 0, or `null` | `null` | Most task buttons to show. `null` means no limit, `0` means no buttons. Any other value, such as a fraction or a negative number, means no limit |
+| `taskBar.statusBar.showMainItem` | `true`, `false` | `true` | `false` hides the main item and keeps the task buttons. Open the list with `Task Bar: Show Tasks` or a keybinding |
 | `taskBar.statusBar.label` | string | `$(checklist) Tasks` | Text of the main item. Supports `$(icon)` syntax. An empty value falls back to the default |
 | `taskBar.statusBar.color` | string | `""` | Color of the main item, `#RRGGBB` or a theme color ID. Empty uses the theme default |
 | `taskBar.statusBar.defaultColor` | string | `""` | Button color for tasks with no `options.statusbar.color` and no icon color. Empty uses the theme default |
@@ -307,7 +313,7 @@ These four appear in the command palette under "Task Bar".
 
 | Command | Title | What it does |
 |---------|-------|--------------|
-| `taskBar.showTasks` | Show Tasks | Opens the task list in every `openOn` mode |
+| `taskBar.showTasks` | Show Tasks | Always opens the task list as a QuickPick |
 | `taskBar.pinTask` | Pin Task... | Picks an unpinned task to pin. A message shows when there is nothing to pin |
 | `taskBar.unpinTask` | Unpin Task... | Picks a pinned task to unpin. A comment pin opens its file at the comment instead. A message shows when nothing is pinned |
 | `taskBar.refresh` | Refresh Tasks | Reads every task file again and forgets which warnings it has logged, so they show once more |
@@ -386,12 +392,12 @@ Agents that can't fetch web pages need the text itself: copy the guide's Rules, 
 ## Limits
 Most of these come from what VS Code lets an extension do.
 
-- A click on a status bar item can only run a command. The list is a QuickPick at the top of the window, not a popup under the item.
+- A click on a status bar item can only run a command. The `statusBar` click runs VS Code's own `workbench.action.showHover` to expand the hover list. VS Code 1.81 lacks that command, so there a click opens the QuickPick at the top of the window. Task Bar checks for the command at startup, so builds that have it, such as 1.148, get the list above the item.
 - A button background can only be `statusBarItem.errorBackground` or `statusBarItem.warningBackground`. Any other value is dropped, and a hex value can't be a background. A background replaces the text color of the button.
 - Icon colors show on buttons only. List rows and hover icons are plain.
 - Row buttons in the list show on the hovered row and can't be reached with the keyboard. Use `Pin Task...` and `Unpin Task...`.
-- The hover list is mouse-only. VS Code hides a hover on any key press. Press Enter on the focused main item to open the QuickPick.
-- The hover shows at most 50 tasks. Open the QuickPick for the rest.
+- A hover opened with the mouse hides on any key press. To use the keyboard in `statusBar` mode, click the main item, or focus it and press Enter. The list then stays open and Tab reaches its links.
+- The list above the item shows at most 50 tasks. Its "Show all tasks" link opens the QuickPick with the rest.
 - You can hide a single button from the status bar menu, where it is named `Task Bar: <name>`. A button that moves (new pin, other sort, changed order) can come back until you reload the window.
 - Tasks without a string `label` are skipped. The old Tasks extension matched some of them, for example npm entries with a `script`. Within one file only the first task with a given label is kept. Different folders can reuse a label.
 - User-level tasks and tasks that VS Code detects by itself (npm, make, gulp) aren't listed. A task in `tasks.json` that customizes a detected task is listed.

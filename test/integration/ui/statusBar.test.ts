@@ -1,34 +1,32 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import { COMMANDS } from '../../../src/constants';
-import type { OpenOn, TaskItem, TaskView } from '../../../src/model';
+import type { ClickTarget, Settings, TaskItem, TaskView } from '../../../src/model';
 import { buildHoverMarkdown } from '../../../src/ui/hover';
-import { StatusBarPresenter } from '../../../src/ui/statusBar';
+import { hasShowHoverCommand, SHOW_HOVER_COMMAND, StatusBarPresenter, type PresenterOptions } from '../../../src/ui/statusBar';
 import { summaryText } from '../../../src/ui/text';
 import { ALPHA, BETA, group, item, pinnedItem, view } from './builders';
-import { commandIdOf, trackDispose } from './helpers';
+import { commandIdOf, stubGetCommands, trackDispose, type GetCommandsStub } from './helpers';
 
 const a = pinnedItem('a', { name: 'Alpha', icon: { id: 'beaker' } });
 const b = pinnedItem('b', { name: 'Bravo', icon: { id: 'tools' } });
 const c = pinnedItem('c', { folder: BETA, name: 'Charlie' });
 
+const CLICK_TARGETS: readonly ClickTarget[] = ['statusBar', 'quickPick'];
+
 /** A view whose groups hold the buttons, like `statusBar.items: pinned`. */
-function viewWith(buttons: TaskItem[], openOn: OpenOn = 'click', mainLabel?: string, mainColor?: string): TaskView {
+function viewWith(buttons: TaskItem[], settings: Partial<Settings> = {}): TaskView {
   const alpha = buttons.filter((i) => i.entry.folderKey === ALPHA.key);
   const beta = buttons.filter((i) => i.entry.folderKey === BETA.key);
   const groups = [group(ALPHA, alpha, [item('loose')]), ...(beta.length > 0 ? [group(BETA, beta)] : [])];
-  return view({
-    groups,
-    buttons,
-    settings: { openOn, ...(mainLabel === undefined ? {} : { mainLabel }), ...(mainColor === undefined ? {} : { mainColor }) },
-  });
+  return view({ groups, buttons, settings });
 }
 
 describe('ui status bar', () => {
   let presenter: StatusBarPresenter | undefined;
 
-  function create(): StatusBarPresenter {
-    presenter = new StatusBarPresenter({ idPrefix: 'test' });
+  function create(options: Omit<PresenterOptions, 'idPrefix'> = {}): StatusBarPresenter {
+    presenter = new StatusBarPresenter({ idPrefix: 'test', ...options });
     return presenter;
   }
 
@@ -45,6 +43,16 @@ describe('ui status bar', () => {
     return main;
   }
 
+  /** Checks that the main item's tooltip is the hover Markdown of `v`. */
+  function assertListTooltip(p: StatusBarPresenter, v: TaskView): void {
+    const tooltip = mainOf(p).tooltip;
+    assert.ok(tooltip instanceof vscode.MarkdownString, `tooltip should be Markdown, got ${String(tooltip)}`);
+    const expected = buildHoverMarkdown(v);
+    assert.equal(tooltip.value, expected.value);
+    assert.deepEqual(tooltip.isTrusted, expected.isTrusted);
+    assert.equal(tooltip.supportThemeIcons, true);
+  }
+
   afterEach(() => {
     presenter?.dispose();
     presenter = undefined;
@@ -53,7 +61,7 @@ describe('ui status bar', () => {
   describe('main item', () => {
     it('shows the main label as its text', () => {
       const p = create();
-      p.update(viewWith([], 'click', '$(rocket) My tasks'));
+      p.update(viewWith([], { mainLabel: '$(rocket) My tasks' }));
       assert.equal(mainOf(p).text, '$(rocket) My tasks');
     });
 
@@ -64,49 +72,155 @@ describe('ui status bar', () => {
       assert.equal(mainOf(p).name, 'Task Bar');
     });
 
-    it('opens the task list on click', () => {
-      const p = create();
-      p.update(viewWith([]));
-      assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
-    });
-
-    it('opens the task list on click in hover mode too', () => {
-      const p = create();
-      p.update(viewWith([], 'hover'));
-      assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
-    });
-
     it('keeps a #RRGGBB main color as a string', () => {
       const p = create();
-      p.update(viewWith([], 'click', undefined, '#ff8800'));
+      p.update(viewWith([], { mainColor: '#ff8800' }));
       assert.equal(mainOf(p).color, '#ff8800');
     });
 
     it('turns a theme color id main color into a ThemeColor', () => {
       const p = create();
-      p.update(viewWith([], 'click', undefined, 'terminal.ansiRed'));
+      p.update(viewWith([], { mainColor: 'terminal.ansiRed' }));
       assert.deepEqual(mainOf(p).color, new vscode.ThemeColor('terminal.ansiRed'));
     });
 
     it('has no color with an empty main color', () => {
       const p = create();
-      p.update(viewWith([], 'click', undefined, ''));
+      p.update(viewWith([], { mainColor: '' }));
       assert.equal(mainOf(p).color, undefined);
     });
 
-    it('has a short plain tooltip with the counts in click mode', () => {
+    it('updates the label in place when only the settings change', () => {
       const p = create();
-      const v = viewWith([a, b]);
-      p.update(v);
-      const tooltip = mainOf(p).tooltip;
-      assert.equal(typeof tooltip, 'string');
-      assert.ok(typeof tooltip === 'string' && tooltip.includes(summaryText(v)), String(tooltip));
+      p.update(viewWith([], { mainLabel: 'One' }));
+      const first = mainOf(p);
+      p.update(viewWith([], { mainLabel: 'Two' }));
+      assert.equal(mainOf(p), first);
+      assert.equal(first.text, 'Two');
+    });
+  });
+
+  describe('main item command', () => {
+    it('shows the hover on click in statusBar mode when the hover command is available', () => {
+      const p = create({ canShowHover: true });
+      p.update(viewWith([], { openOnClick: 'statusBar' }));
+      assert.equal(commandIdOf(mainOf(p).command), SHOW_HOVER_COMMAND);
     });
 
-    for (const openOn of ['click', 'hover'] as const) {
-      it(`has a plain accessibility label with the counts in ${openOn} mode`, () => {
-        const p = create();
-        const v = viewWith([a], openOn, '$(rocket) My tasks');
+    it('names the VS Code show hover command', () => {
+      assert.equal(SHOW_HOVER_COMMAND, 'workbench.action.showHover');
+    });
+
+    it('opens the QuickPick in statusBar mode when the hover command is not available', () => {
+      const p = create({ canShowHover: false });
+      p.update(viewWith([], { openOnClick: 'statusBar' }));
+      assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
+    });
+
+    it('opens the QuickPick in statusBar mode when canShowHover is not given', () => {
+      const p = create();
+      p.update(viewWith([], { openOnClick: 'statusBar' }));
+      assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
+    });
+
+    for (const canShowHover of [true, false] as const) {
+      it(`opens the QuickPick in quickPick mode with canShowHover ${String(canShowHover)}`, () => {
+        const p = create({ canShowHover });
+        p.update(viewWith([], { openOnClick: 'quickPick' }));
+        assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
+      });
+    }
+
+    it('follows a change of openOnClick from statusBar to quickPick', () => {
+      const p = create({ canShowHover: true });
+      p.update(viewWith([], { openOnClick: 'statusBar' }));
+      p.update(viewWith([], { openOnClick: 'quickPick' }));
+      assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
+    });
+
+    it('follows a change of openOnClick from quickPick to statusBar', () => {
+      const p = create({ canShowHover: true });
+      p.update(viewWith([], { openOnClick: 'quickPick' }));
+      p.update(viewWith([], { openOnClick: 'statusBar' }));
+      assert.equal(commandIdOf(mainOf(p).command), SHOW_HOVER_COMMAND);
+    });
+
+    it('switches to the hover command on setCanShowHover(true) without another update', () => {
+      const p = create();
+      p.update(viewWith([a], { openOnClick: 'statusBar' }));
+      assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
+      p.setCanShowHover(true);
+      assert.equal(commandIdOf(mainOf(p).command), SHOW_HOVER_COMMAND);
+    });
+
+    it('switches back to the QuickPick on setCanShowHover(false)', () => {
+      const p = create({ canShowHover: true });
+      p.update(viewWith([a], { openOnClick: 'statusBar' }));
+      p.setCanShowHover(false);
+      assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
+    });
+
+    it('keeps the QuickPick in quickPick mode on setCanShowHover(true)', () => {
+      const p = create();
+      p.update(viewWith([a], { openOnClick: 'quickPick' }));
+      p.setCanShowHover(true);
+      assert.equal(commandIdOf(mainOf(p).command), COMMANDS.showTasks);
+    });
+
+    it('keeps the main item object and its tooltip on setCanShowHover', () => {
+      const p = create();
+      const v = viewWith([a, b], { openOnClick: 'statusBar' });
+      p.update(v);
+      const before = mainOf(p);
+      p.setCanShowHover(true);
+      assert.equal(mainOf(p), before);
+      assertListTooltip(p, v);
+    });
+
+    it('does nothing on setCanShowHover before the first update', () => {
+      const p = create();
+      assert.doesNotThrow(() => p.setCanShowHover(true));
+      assert.equal(p.mainItem, undefined);
+      assert.equal(p.buttons.length, 0);
+    });
+
+    it('uses a setCanShowHover answer given before the first update', () => {
+      const p = create();
+      p.setCanShowHover(true);
+      p.update(viewWith([], { openOnClick: 'statusBar' }));
+      assert.equal(commandIdOf(mainOf(p).command), SHOW_HOVER_COMMAND);
+    });
+
+    it('does not bring back a hidden main item on setCanShowHover', () => {
+      const p = create();
+      p.update(viewWith([a], { showMainItem: false }));
+      p.setCanShowHover(true);
+      assert.equal(p.mainItem, undefined);
+    });
+
+    it('creates no main item on setCanShowHover(true) after dispose', () => {
+      const p = create();
+      p.update(viewWith([a]));
+      p.dispose();
+      p.setCanShowHover(true);
+      assert.equal(p.mainItem, undefined);
+    });
+  });
+
+  describe('main item tooltip', () => {
+    for (const openOnClick of CLICK_TARGETS) {
+      for (const canShowHover of [true, false] as const) {
+        it(`is the task list Markdown in ${openOnClick} mode with canShowHover ${String(canShowHover)}`, () => {
+          const p = create({ canShowHover });
+          const v = viewWith([a, b], { openOnClick });
+          p.update(v);
+          assertListTooltip(p, v);
+        });
+      }
+
+      it(`has a plain accessibility label with the counts in ${openOnClick} mode`, () => {
+        const p = create({ canShowHover: true });
+        const v = viewWith([a], { openOnClick, mainLabel: '$(rocket) My tasks' });
         p.update(v);
         const label = mainOf(p).accessibilityInformation?.label ?? '';
         assert.equal(label, `Task Bar: ${summaryText(v)}`);
@@ -114,81 +228,67 @@ describe('ui status bar', () => {
       });
     }
 
-    it('has the task list as a Markdown tooltip in hover mode', () => {
+    it('rebuilds the tooltip when the view changes', () => {
       const p = create();
-      const v = viewWith([a, b], 'hover');
-      p.update(v);
-      const tooltip = mainOf(p).tooltip;
-      assert.ok(tooltip instanceof vscode.MarkdownString, 'tooltip should be Markdown');
-      assert.equal(tooltip.value, buildHoverMarkdown(v).value);
-      assert.deepEqual(tooltip.isTrusted, buildHoverMarkdown(v).isTrusted);
-      assert.equal(tooltip.supportThemeIcons, true);
-    });
-
-    it('rebuilds the hover tooltip when the view changes', () => {
-      const p = create();
-      p.update(viewWith([a], 'hover'));
-      const next = viewWith([a, c], 'hover');
+      p.update(viewWith([a]));
+      const next = viewWith([a, c]);
       p.update(next);
-      const tooltip = mainOf(p).tooltip;
-      assert.ok(tooltip instanceof vscode.MarkdownString);
-      assert.equal(tooltip.value, buildHoverMarkdown(next).value);
+      assertListTooltip(p, next);
     });
 
-    it('is absent in commandPalette mode', () => {
-      const p = create();
-      p.update(viewWith([], 'commandPalette'));
-      assert.equal(p.mainItem, undefined);
+    it('keeps the Markdown tooltip when openOnClick changes', () => {
+      const p = create({ canShowHover: true });
+      p.update(viewWith([a], { openOnClick: 'statusBar' }));
+      const next = viewWith([a], { openOnClick: 'quickPick' });
+      p.update(next);
+      assertListTooltip(p, next);
     });
+  });
 
-    it('still shows the task buttons in commandPalette mode', () => {
+  describe('showMainItem', () => {
+    for (const openOnClick of CLICK_TARGETS) {
+      it(`has no main item when showMainItem is false in ${openOnClick} mode`, () => {
+        const p = create({ canShowHover: true });
+        p.update(viewWith([a], { showMainItem: false, openOnClick }));
+        assert.equal(p.mainItem, undefined);
+      });
+    }
+
+    it('still shows the task buttons when showMainItem is false', () => {
       const p = create();
-      p.update(viewWith([a, b], 'commandPalette'));
+      p.update(viewWith([a, b], { showMainItem: false }));
       assert.deepEqual(
         p.buttons.map((btn) => btn.taskId),
         [a.entry.id, b.entry.id],
       );
     });
 
-    it('disposes the main item when switching to commandPalette', () => {
+    it('disposes the main item when showMainItem turns false', () => {
       const p = create();
-      p.update(viewWith([], 'click'));
+      p.update(viewWith([]));
       const tracked = trackDispose(mainOf(p));
-      p.update(viewWith([], 'commandPalette'));
+      p.update(viewWith([], { showMainItem: false }));
       assert.equal(tracked.disposed, true);
       assert.equal(p.mainItem, undefined);
     });
 
-    it('brings the main item back when switching from commandPalette to click', () => {
+    it('keeps the task buttons when showMainItem turns false', () => {
       const p = create();
-      p.update(viewWith([], 'commandPalette'));
-      const v = viewWith([a], 'click');
+      p.update(viewWith([a, b]));
+      const before = p.buttons.map((btn) => btn.item);
+      p.update(viewWith([a, b], { showMainItem: false }));
+      assert.equal(p.buttons.length, 2);
+      p.buttons.forEach((btn, i) => assert.equal(btn.item, before[i]));
+    });
+
+    it('brings the main item back with the list tooltip and command when showMainItem turns true', () => {
+      const p = create({ canShowHover: true });
+      p.update(viewWith([a], { showMainItem: false }));
+      const v = viewWith([a], { showMainItem: true, openOnClick: 'statusBar' });
       p.update(v);
-      const tooltip = mainOf(p).tooltip;
-      assert.ok(typeof tooltip === 'string' && tooltip.includes(summaryText(v)));
-    });
-
-    it('switches the tooltip from plain to Markdown when the mode changes to hover', () => {
-      const p = create();
-      p.update(viewWith([a], 'click'));
-      p.update(viewWith([a], 'hover'));
-      assert.ok(mainOf(p).tooltip instanceof vscode.MarkdownString);
-    });
-
-    it('switches the tooltip from Markdown to plain when the mode changes to click', () => {
-      const p = create();
-      p.update(viewWith([a], 'hover'));
-      p.update(viewWith([a], 'click'));
-      assert.equal(typeof mainOf(p).tooltip, 'string');
-    });
-
-    it('updates the label in place when only the settings change', () => {
-      const p = create();
-      p.update(viewWith([], 'click', 'One'));
-      const first = mainOf(p);
-      p.update(viewWith([], 'click', 'Two'));
-      assert.equal(mainOf(p), first);
-      assert.equal(first.text, 'Two');
+      assertListTooltip(p, v);
+      assert.equal(commandIdOf(mainOf(p).command), SHOW_HOVER_COMMAND);
+      assert.equal(mainOf(p).id, 'test.main');
     });
   });
 
@@ -458,6 +558,32 @@ describe('ui status bar', () => {
       p.update(viewWith([alphaBuild, betaBuild]));
       assert.equal(p.buttons.length, 2);
       assert.notEqual(p.buttons[0]?.item.id, p.buttons[1]?.item.id);
+    });
+  });
+
+  describe('hasShowHoverCommand', () => {
+    let commandsStub: GetCommandsStub | undefined;
+
+    afterEach(() => {
+      commandsStub?.restore();
+      commandsStub = undefined;
+    });
+
+    it('matches what VS Code lists among its commands', async () => {
+      const offered = (await vscode.commands.getCommands(true)).includes(SHOW_HOVER_COMMAND);
+      assert.equal(await hasShowHoverCommand(), offered);
+    });
+
+    it('is true when the command list has the show hover command', async () => {
+      commandsStub = stubGetCommands();
+      commandsStub.answer(['a.command', SHOW_HOVER_COMMAND]);
+      assert.equal(await hasShowHoverCommand(), true);
+    });
+
+    it('is false when the command list lacks the show hover command', async () => {
+      commandsStub = stubGetCommands();
+      commandsStub.answer(['a.command', 'workbench.action.showHoverX']);
+      assert.equal(await hasShowHoverCommand(), false);
     });
   });
 

@@ -68,6 +68,61 @@ export function stubExecuteCommand(swallow: readonly string[]): ExecuteCommandSt
   };
 }
 
+/** A stubbed `commands.getCommands`: counts the calls and answers when the test says so. */
+export interface GetCommandsStub {
+  /** How many times `getCommands` was called while the stub was installed. */
+  readonly calls: number;
+  /** Answers every pending and later call with `ids`. */
+  answer(ids: readonly string[]): void;
+  /** Rejects every pending and later call with `error`. */
+  fail(error: Error): void;
+  restore(): void;
+}
+
+/**
+ * Replaces `commands.getCommands`. Calls stay pending until `answer` or `fail`, so a test
+ * controls when the startup check sees its result, whatever the VS Code version offers.
+ */
+export function stubGetCommands(): GetCommandsStub {
+  const target: { getCommands: (...args: never[]) => unknown } = vscode.commands;
+  const replaced = target.getCommands;
+  let settle: { ok: true; ids: readonly string[] } | { ok: false; error: Error } | undefined;
+  const waiting: { resolve: (ids: string[]) => void; reject: (error: Error) => void }[] = [];
+  const state = { calls: 0 };
+  const flush = (): void => {
+    if (!settle) {
+      return;
+    }
+    const outcome = settle;
+    waiting.splice(0).forEach((call) => (outcome.ok ? call.resolve([...outcome.ids]) : call.reject(outcome.error)));
+  };
+  const replacement = (): Promise<string[]> => {
+    state.calls += 1;
+    return new Promise<string[]>((resolve, reject) => {
+      waiting.push({ resolve, reject });
+      flush();
+    });
+  };
+  target.getCommands = replacement;
+  assert.equal(vscode.commands.getCommands, replacement, 'getCommands should be replaceable');
+  return {
+    get calls() {
+      return state.calls;
+    },
+    answer: (ids) => {
+      settle = { ok: true, ids };
+      flush();
+    },
+    fail: (error) => {
+      settle = { ok: false, error };
+      flush();
+    },
+    restore: () => {
+      target.getCommands = replaced;
+    },
+  };
+}
+
 /** What a stubbed `showQuickPick` saw. */
 export interface ShowQuickPickStub {
   /** The items of each call, strings turned into `{ label }`. */

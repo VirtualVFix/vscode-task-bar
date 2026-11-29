@@ -11,6 +11,14 @@ All notable changes to Task Bar are listed here, newest first.
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
 ## Unreleased
+- A hover over the main item always shows the task list above it.
+- New setting `taskBar.list.openOnClick`. `statusBar` (default) makes a click, or Enter on the focused item, expand the same list above the item. It stays open until Escape or a click elsewhere, and Tab moves through its links. `quickPick` opens the QuickPick at the top, as before.
+- On VS Code builds without the `workbench.action.showHover` command (VS Code 1.81 is one), `statusBar` falls back to the QuickPick. Task Bar checks once at startup.
+- New setting `taskBar.statusBar.showMainItem`. Set it to `false` to hide the main item and keep the task buttons.
+- The last line of the list for more than 50 tasks now ends with a "Show all tasks" link that opens the QuickPick.
+- Removed `taskBar.list.openOn`. Use the hover plus `taskBar.list.openOnClick` in place of `click` and `hover`, and `taskBar.statusBar.showMainItem: false` in place of `commandPalette`.
+- Removed the short click tooltip ("Task Bar: 5 tasks, 1 running"). The screen reader label stays.
+- `Task Bar: Show Tasks` always opens the QuickPick.
 - Adds `docs/agents-task-bar.md`, a guide that tells AI coding agents how to write `tasks.json` for Task Bar.
 - README: version, language, VS Code and license badges, and a For AI agents section.
 - CI on GitHub Actions, and a release workflow that bumps the version and publishes releases.

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import type { TaskBarServices } from '../contracts';
 import { createCommandHandlers, type CommandHandler } from './commands';
 import { TaskList } from './quickPick';
-import { StatusBarPresenter, type PresenterOptions } from './statusBar';
+import { hasShowHoverCommand, StatusBarPresenter, type PresenterOptions } from './statusBar';
 
 /** The whole UI: status bar, task list and command handlers, following the services' view. */
 export interface TaskBarUi extends vscode.Disposable {
@@ -20,6 +20,15 @@ export function createUi(services: TaskBarServices, options: PresenterOptions = 
 
   statusBar.update(services.view);
   const subscription = services.onDidChangeView((view) => statusBar.update(view));
+  // Until the check answers the main item opens the QuickPick. A failed check leaves it that way.
+  void hasShowHoverCommand().then(
+    (available) => {
+      if (!disposed) {
+        statusBar.setCanShowHover(available);
+      }
+    },
+    () => undefined,
+  );
   // The first view may arrive without a change event, so render again once the services are ready.
   void services.ready.then(
     () => {

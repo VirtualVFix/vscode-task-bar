@@ -9,7 +9,12 @@ import { autolinkStarts, commandLinks, EMAIL_LIKE, linksTo, renderableIconIds, u
 /** The one tooltip of a comment pin, in the hover and in the list. */
 const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it to unpin';
 
-const OUR_LINK_COMMANDS = [COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem];
+const OUR_LINK_COMMANDS = [COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem, COMMANDS.showTasks];
+
+/** The line after the last row when `hidden` rows were cut. */
+function moreLine(hidden: number): string {
+  return `${hidden} more ${hidden === 1 ? 'task' : 'tasks'}. [Show all tasks](command:taskBar.showTasks "Open the task list")`;
+}
 
 const twoGroups = view({
   groups: [
@@ -20,7 +25,7 @@ const twoGroups = view({
 
 describe('ui hover', () => {
   describe('trust', () => {
-    it('enables exactly our four row commands', () => {
+    it('enables exactly our four row commands and Show Tasks', () => {
       const trusted = buildHoverMarkdown(twoGroups).isTrusted;
       assert.ok(typeof trusted === 'object', 'isTrusted should list the enabled commands');
       assert.deepEqual([...trusted.enabledCommands].sort(), [...OUR_LINK_COMMANDS].sort());
@@ -274,13 +279,32 @@ describe('ui hover', () => {
 
     it('ends with how many tasks are hidden', () => {
       const md = buildHoverMarkdown(bigView(35, 25)).value;
-      assert.equal(lastLine(md), '10 more tasks. Click to open the task list.', md);
+      assert.equal(lastLine(md), moreLine(10), md);
     });
 
-    it('has no command link in the line about hidden tasks', () => {
+    it('writes the more line as the exact Show all tasks link', () => {
+      const md = buildHoverMarkdown(bigView(35, 25)).value;
+      assert.ok(md.endsWith(moreLine(10)), md);
+    });
+
+    it('links the line about hidden tasks only to taskBar.showTasks, without arguments', () => {
       const md = buildHoverMarkdown(bigView(35, 25)).value;
       const lines = md.split('\n').filter((line) => line.trim() !== '');
-      assert.equal(commandLinks(lines[lines.length - 1] ?? '').length, 0, md);
+      const links = commandLinks(lines[lines.length - 1] ?? '');
+      assert.equal(links.length, 1, md);
+      assert.equal(links[0]?.command, COMMANDS.showTasks);
+      assert.deepEqual(links[0]?.args, []);
+      assert.equal(links[0]?.title, 'Open the task list');
+    });
+
+    it('no longer tells the user to click in the more line', () => {
+      const md = buildHoverMarkdown(bigView(35, 25)).value;
+      assert.ok(!/click to open/i.test(md), md);
+    });
+
+    it('links to taskBar.showTasks only when rows were cut', () => {
+      const md = buildHoverMarkdown(bigView(30, 20)).value;
+      assert.equal(commandLinks(md).filter((link) => link.command === COMMANDS.showTasks).length, 0, md);
     });
 
     it('shows all 50 rows and no more line with exactly 50 tasks', () => {
@@ -297,13 +321,13 @@ describe('ui hover', () => {
       const v = bigView(30, 21);
       const md = buildHoverMarkdown(v).value;
       assert.equal(runIds(md).length, 50, md);
-      assert.equal(lastLine(md), '1 more task. Click to open the task list.', md);
+      assert.equal(lastLine(md), moreLine(1), md);
     });
 
     it('counts a single group the same way', () => {
       const md = buildHoverMarkdown(bigView(53, 0)).value;
       assert.equal(runIds(md).length, 50, md);
-      assert.equal(lastLine(md), '3 more tasks. Click to open the task list.', md);
+      assert.equal(lastLine(md), moreLine(3), md);
     });
 
     it('shows no header for a group whose rows are all past the cap', () => {
@@ -316,7 +340,7 @@ describe('ui hover', () => {
       });
       const md = buildHoverMarkdown(v).value;
       assert.ok(!md.includes('FolderOmega'), md);
-      assert.equal(lastLine(md), '1 more task. Click to open the task list.', md);
+      assert.equal(lastLine(md), moreLine(1), md);
     });
 
     it('keeps the header of a group cut in the middle', () => {

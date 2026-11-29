@@ -123,7 +123,7 @@ export function pinAction(item: TaskItem): 'pin' | 'unpin' | 'revealPinComment' 
   return item.pinSource === 'comment' ? 'revealPinComment' : 'unpin';
 }
 
-/** The task counts for the short tooltip of the main item in `click` mode: "No tasks", "5 tasks" or "5 tasks, 1 running". */
+/** The task counts for the main item's screen reader label: "No tasks", "5 tasks" or "5 tasks, 1 running". */
 export function summaryText(view: TaskView): string {
   const items = allItems(view);
   if (items.length === 0) {
@@ -136,7 +136,7 @@ export function summaryText(view: TaskView): string {
 
 /**
  * What a screen reader says for the main item. Without it VS Code reads the icon ids and the whole tooltip,
- * which in `hover` mode is the raw Markdown with its command links.
+ * which is the raw Markdown with its command links.
  */
 export function mainAccessibilityLabel(view: TaskView): string {
   return `Task Bar: ${summaryText(view)}`;

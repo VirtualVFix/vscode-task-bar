@@ -3,9 +3,10 @@ import * as vscode from 'vscode';
 import { COMMANDS } from '../../../src/constants';
 import { createUi, type TaskBarUi } from '../../../src/ui/index';
 import { buildHoverMarkdown } from '../../../src/ui/hover';
+import { SHOW_HOVER_COMMAND } from '../../../src/ui/statusBar';
 import { ALPHA, group, item, pinnedItem, view } from './builders';
 import { FakeServices } from './fakeServices';
-import { closeQuickOpen, delay, trackDispose, waitFor } from './helpers';
+import { closeQuickOpen, commandIdOf, delay, stubGetCommands, trackDispose, waitFor, type GetCommandsStub } from './helpers';
 
 const lint = pinnedItem('lint', { name: 'Lint' });
 const build = item('build', { name: 'Build' });
@@ -14,6 +15,7 @@ const first = view({ groups: [group(ALPHA, [lint], [build])], buttons: [lint] })
 describe('ui createUi', () => {
   let fake = new FakeServices();
   let ui: TaskBarUi | undefined;
+  let commandsStub: GetCommandsStub | undefined;
 
   function create(initial = first): TaskBarUi {
     fake = new FakeServices(initial);
@@ -22,6 +24,8 @@ describe('ui createUi', () => {
   }
 
   afterEach(async () => {
+    commandsStub?.restore();
+    commandsStub = undefined;
     ui?.dispose();
     ui = undefined;
     fake.dispose();
@@ -52,13 +56,31 @@ describe('ui createUi', () => {
     );
   });
 
-  it('follows a switch to hover mode with a Markdown tooltip', () => {
+  it('shows the task list as the main tooltip right away', () => {
     const created = create();
-    const hover = view({ groups: first.groups, buttons: first.buttons, settings: { openOn: 'hover' } });
-    fake.setView(hover);
     const tooltip = created.statusBar.mainItem?.tooltip;
     assert.ok(tooltip instanceof vscode.MarkdownString);
-    assert.equal(tooltip.value, buildHoverMarkdown(hover).value);
+    assert.equal(tooltip.value, buildHoverMarkdown(first).value);
+  });
+
+  it('follows a switch to quickPick with the task list still as the tooltip', () => {
+    const created = create();
+    const quickPick = view({ groups: first.groups, buttons: first.buttons, settings: { openOnClick: 'quickPick' } });
+    fake.setView(quickPick);
+    const tooltip = created.statusBar.mainItem?.tooltip;
+    assert.ok(tooltip instanceof vscode.MarkdownString);
+    assert.equal(tooltip.value, buildHoverMarkdown(quickPick).value);
+    assert.equal(commandIdOf(created.statusBar.mainItem?.command), COMMANDS.showTasks);
+  });
+
+  it('drops the main item and keeps the buttons when the view hides the main item', () => {
+    const created = create();
+    fake.setView(view({ groups: first.groups, buttons: first.buttons, settings: { showMainItem: false } }));
+    assert.equal(created.statusBar.mainItem, undefined);
+    assert.deepEqual(
+      created.statusBar.buttons.map((b) => b.taskId),
+      [lint.entry.id],
+    );
   });
 
   it('has a handler for every command id', () => {
@@ -87,7 +109,7 @@ describe('ui createUi', () => {
     const created = create();
     created.dispose();
     ui = undefined;
-    assert.doesNotThrow(() => fake.setView(view({ groups: first.groups, buttons: [lint, build], settings: { openOn: 'click' } })));
+    assert.doesNotThrow(() => fake.setView(view({ groups: first.groups, buttons: [lint, build], settings: { openOnClick: 'quickPick' } })));
     assert.equal(created.statusBar.buttons.length, 0);
     assert.equal(created.statusBar.mainItem, undefined);
   });
@@ -110,14 +132,12 @@ describe('ui createUi', () => {
       );
     });
 
-    it('picks up the main item mode of the ready view', async () => {
+    it('picks up the main item setting of the ready view', async () => {
       const created = createDeferred();
-      fake.setViewSilently(view({ groups: first.groups, buttons: first.buttons, settings: { openOn: 'hover' } }));
+      assert.ok(created.statusBar.mainItem, 'the empty view shows the main item');
+      fake.setViewSilently(view({ groups: first.groups, buttons: first.buttons, settings: { showMainItem: false } }));
       fake.resolveReady();
-      await waitFor(
-        () => created.statusBar.mainItem?.tooltip instanceof vscode.MarkdownString,
-        'the main item should switch to the hover tooltip',
-      );
+      await waitFor(() => created.statusBar.mainItem === undefined, 'the ready view should hide the main item');
     });
 
     it('does not render after it was disposed', async () => {
@@ -129,6 +149,97 @@ describe('ui createUi', () => {
       await fake.ready;
       await delay(20);
       assert.equal(created.statusBar.buttons.length, 0);
+      assert.equal(created.statusBar.mainItem, undefined);
+    });
+  });
+
+  describe('the startup check for the show hover command', () => {
+    it('ends with the command VS Code offers for a click in statusBar mode', async () => {
+      const offered = (await vscode.commands.getCommands(true)).includes(SHOW_HOVER_COMMAND);
+      const expected = offered ? SHOW_HOVER_COMMAND : COMMANDS.showTasks;
+      const created = create();
+      await waitFor(() => commandIdOf(created.statusBar.mainItem?.command) === expected, `the main command should become ${expected}`);
+      // One more round trip, so the UI's own check has answered before the last look.
+      await vscode.commands.getCommands(true);
+      assert.equal(commandIdOf(created.statusBar.mainItem?.command), expected);
+    });
+
+    it('keeps the QuickPick for a click in quickPick mode once the check is done', async () => {
+      const created = create(view({ groups: first.groups, buttons: first.buttons, settings: { openOnClick: 'quickPick' } }));
+      await vscode.commands.getCommands(true);
+      await delay(20);
+      assert.equal(commandIdOf(created.statusBar.mainItem?.command), COMMANDS.showTasks);
+    });
+
+    it('opens the QuickPick on a click until the check answers', () => {
+      commandsStub = stubGetCommands();
+      const created = create();
+      assert.equal(commandIdOf(created.statusBar.mainItem?.command), COMMANDS.showTasks);
+    });
+
+    it('switches the click to the hover once the check finds the command', async () => {
+      commandsStub = stubGetCommands();
+      const created = create();
+      commandsStub.answer(['some.other.command', SHOW_HOVER_COMMAND]);
+      await waitFor(
+        () => commandIdOf(created.statusBar.mainItem?.command) === SHOW_HOVER_COMMAND,
+        'the main command should switch to the hover',
+      );
+    });
+
+    it('keeps the QuickPick when the check does not find the command', async () => {
+      commandsStub = stubGetCommands();
+      const created = create();
+      commandsStub.answer(['some.other.command']);
+      await delay(50);
+      assert.equal(commandIdOf(created.statusBar.mainItem?.command), COMMANDS.showTasks);
+    });
+
+    it('keeps the QuickPick when the check fails', async () => {
+      commandsStub = stubGetCommands();
+      const created = create();
+      commandsStub.fail(new Error('getCommands failed'));
+      await delay(50);
+      assert.equal(commandIdOf(created.statusBar.mainItem?.command), COMMANDS.showTasks);
+    });
+
+    it('asks VS Code for its commands once', async () => {
+      commandsStub = stubGetCommands();
+      const created = create();
+      commandsStub.answer([SHOW_HOVER_COMMAND]);
+      await waitFor(() => commandIdOf(created.statusBar.mainItem?.command) === SHOW_HOVER_COMMAND, 'the check should answer');
+      fake.setView(view({ groups: first.groups, buttons: [lint, build] }));
+      fake.setView(first);
+      await delay(20);
+      assert.equal(commandsStub.calls, 1);
+    });
+
+    it('keeps the answer across later view changes', async () => {
+      commandsStub = stubGetCommands();
+      const created = create();
+      commandsStub.answer([SHOW_HOVER_COMMAND]);
+      await waitFor(() => commandIdOf(created.statusBar.mainItem?.command) === SHOW_HOVER_COMMAND, 'the check should answer');
+      fake.setView(view({ groups: first.groups, buttons: [lint, build] }));
+      assert.equal(commandIdOf(created.statusBar.mainItem?.command), SHOW_HOVER_COMMAND);
+    });
+
+    it('does not throw or bring the main item back when disposed before the check answers', async () => {
+      commandsStub = stubGetCommands();
+      const created = create();
+      created.dispose();
+      ui = undefined;
+      assert.doesNotThrow(() => commandsStub?.answer([SHOW_HOVER_COMMAND]));
+      await delay(50);
+      assert.equal(created.statusBar.mainItem, undefined);
+      assert.equal(created.statusBar.buttons.length, 0);
+    });
+
+    it('does not bring the main item back when disposed before the real check answers', async () => {
+      const created = create();
+      created.dispose();
+      ui = undefined;
+      await vscode.commands.getCommands(true);
+      await delay(20);
       assert.equal(created.statusBar.mainItem, undefined);
     });
   });

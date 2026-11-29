@@ -3,8 +3,8 @@ import { COMMANDS } from '../constants';
 import type { TaskGroup, TaskItem, TaskView } from '../model';
 import { COMMENT_PIN_TOOLTIP, commandUri, displayName, escapeMarkdown, groupItems, groupLabel, pinAction, withIconText } from './text';
 
-/** Only our own commands may run from a hover link. VS Code's Run Task stays out, the QuickPick has that row. */
-const ENABLED_COMMANDS = [COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem];
+/** Only our own commands may run from a hover link. VS Code's Run Task stays out, the QuickPick has that row. Show Tasks is the "more tasks" link. */
+const ENABLED_COMMANDS = [COMMANDS.showTasks, COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem];
 
 /**
  * Most task rows the hover shows. VS Code cuts hover Markdown at 100000 characters, and a row carries three
@@ -47,12 +47,15 @@ function groupHeader(group: TaskGroup): string {
 
 /** The text after the last row when rows were cut. */
 function moreLine(hidden: number): string {
-  return `${hidden} more ${hidden === 1 ? 'task' : 'tasks'}. Click to open the task list.`;
+  const link = `[Show all tasks](${commandUri(COMMANDS.showTasks, [])} "Open the task list")`;
+  return `${hidden} more ${hidden === 1 ? 'task' : 'tasks'}. ${link}`;
 }
 
 /**
- * The task list as Markdown for the main item's tooltip in `hover` mode, with links that run only our own commands.
- * Mouse only: VS Code hides a hover on any key press, so keyboard users open the QuickPick instead.
+ * The task list as Markdown for the main item's tooltip, with links that run only our own commands.
+ * In `statusBar` mode, when VS Code has `workbench.action.showHover`, a click or Enter on the item focuses the hover,
+ * so Tab reaches the links.
+ * A plain mouse hover still hides on a key press.
  */
 export function buildHoverMarkdown(view: TaskView): vscode.MarkdownString {
   // The second argument turns on `$(icon)` rendering.

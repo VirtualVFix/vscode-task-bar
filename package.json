@@ -120,20 +120,18 @@
           "default": "all",
           "markdownDescription": "Which projects the task list and the `items: all` buttons show tasks from. Pinned buttons always stay in the status bar."
         },
-        "taskBar.list.openOn": {
+        "taskBar.list.openOnClick": {
           "type": "string",
           "enum": [
-            "click",
-            "hover",
-            "commandPalette"
+            "statusBar",
+            "quickPick"
           ],
           "enumDescriptions": [
-            "Clicking the main status bar item opens the task list. Hovering shows a short tooltip.",
-            "Hovering the main status bar item shows the task list in its tooltip. Clicking opens the task list.",
-            "No main status bar item. Open the task list with the `Task Bar: Show Tasks` command or a keybinding."
+            "A click on the main status bar item expands the task list right above it, the same list a hover shows. It stays open until you press Escape or click elsewhere, and Tab moves through its links. VS Code versions without the `workbench.action.showHover` command, 1.81 among them, open the QuickPick instead.",
+            "A click on the main status bar item opens the task list as a searchable QuickPick at the top of the window."
           ],
-          "default": "click",
-          "markdownDescription": "How the task list opens. `Task Bar: Show Tasks` opens it in every mode."
+          "default": "statusBar",
+          "markdownDescription": "Where a click on the main status bar item opens the task list. Hovering the item always shows the list above it. `Task Bar: Show Tasks` always opens the QuickPick."
         },
         "taskBar.list.sort": {
           "type": "string",
@@ -199,6 +197,11 @@
           "minimum": 0,
           "default": null,
           "markdownDescription": "Most task buttons to show in the status bar. Tasks past the limit stay in the task list. `null` means no limit."
+        },
+        "taskBar.statusBar.showMainItem": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show the main Task Bar item in the status bar. Turn it off to keep only the task buttons and open the list with `Task Bar: Show Tasks` or a keybinding."
         },
         "taskBar.statusBar.label": {
           "type": "string",

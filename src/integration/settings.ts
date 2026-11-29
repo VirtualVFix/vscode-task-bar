@@ -3,7 +3,7 @@ import { CONFIG_SECTION } from '../constants';
 import {
   DEFAULT_SETTINGS,
   WORKSPACE_FOLDER_KEY,
-  type OpenOn,
+  type ClickTarget,
   type Scope,
   type Settings,
   type SortMode,
@@ -11,12 +11,16 @@ import {
 } from '../model';
 
 const SCOPES: readonly Scope[] = ['all', 'current'];
-const OPEN_ON: readonly OpenOn[] = ['click', 'hover', 'commandPalette'];
+const CLICK_TARGETS: readonly ClickTarget[] = ['statusBar', 'quickPick'];
 const SORT_MODES: readonly SortMode[] = ['tasksJson', 'alphabetical', 'recent', 'custom'];
 const ITEMS_MODES: readonly StatusBarItemsMode[] = ['pinned', 'all'];
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.find((item) => item === value) ?? fallback;
+}
+
+function flag(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
 }
 
 function text(value: unknown, fallback: string): string {
@@ -48,7 +52,8 @@ export function readSettings(folders: readonly vscode.WorkspaceFolder[]): Settin
   }
   return {
     scope: oneOf(config.get<unknown>('scope'), SCOPES, DEFAULT_SETTINGS.scope),
-    openOn: oneOf(config.get<unknown>('list.openOn'), OPEN_ON, DEFAULT_SETTINGS.openOn),
+    openOnClick: oneOf(config.get<unknown>('list.openOnClick'), CLICK_TARGETS, DEFAULT_SETTINGS.openOnClick),
+    showMainItem: flag(config.get<unknown>('statusBar.showMainItem'), DEFAULT_SETTINGS.showMainItem),
     listSort: oneOf(config.get<unknown>('list.sort'), SORT_MODES, DEFAULT_SETTINGS.listSort),
     pinnedSort: oneOf(config.get<unknown>('pinned.sort'), SORT_MODES, DEFAULT_SETTINGS.pinnedSort),
     customOrder,
