@@ -40,6 +40,11 @@ describe('ui text', () => {
   });
 
   describe('buttonText', () => {
+    it('falls back to the task label when the name is blank, so the button never goes empty', () => {
+      assert.equal(buttonText(item('build', { name: '   ' })), 'build');
+      assert.equal(buttonText(item('build', { name: '', icon: { id: 'tools' } })), '$(tools) build');
+    });
+
     it('puts the icon, a space and the name together', () => {
       assert.equal(buttonText(item('build', { name: 'Build', icon: { id: 'tools' } })), '$(tools) Build');
     });

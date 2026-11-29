@@ -62,7 +62,11 @@ async function pickTask(view: TaskView, pinned: boolean, placeHolder: string): P
   return picked?.task;
 }
 
-/** Handlers for every command id in `COMMANDS`, keyed by id. */
+/**
+ * Handlers for every command id in `COMMANDS`, keyed by id.
+ * `pinTask` and `unpinTask` are the keyboard path to pinning, since the list's row buttons are mouse only.
+ * The `...Item` and `goToDefinition` handlers take a task id or label, because hover links pass one.
+ */
 export function createCommandHandlers(deps: CommandDeps): Record<string, CommandHandler> {
   const { services, list } = deps;
 
@@ -123,7 +127,7 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
   };
 }
 
-/** Registers every handler with VS Code. */
+/** Registers every handler under its command id and returns one disposable for all of them. */
 export function registerCommands(handlers: Record<string, CommandHandler>): vscode.Disposable {
   return vscode.Disposable.from(
     ...Object.entries(handlers).map(([id, handler]) => vscode.commands.registerCommand(id, handler)),

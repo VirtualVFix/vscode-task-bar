@@ -39,9 +39,9 @@ export function withIconText(item: TaskItem, text: string): string {
   return icon === '' ? text : `${icon} ${text}`;
 }
 
-/** Status bar text of a task button: icon part, a space, then the name. */
+/** Status bar text of a task button: icon part, a space, then the display name. A blank name would hide the button. */
 export function buttonText(item: TaskItem): string {
-  return withIconText(item, item.name);
+  return withIconText(item, displayName(item));
 }
 
 /** The rows of a group in list order: pinned first, then unpinned. */
@@ -59,7 +59,7 @@ export function displayName(item: TaskItem): string {
   return item.name.trim() || item.entry.label;
 }
 
-/** Removes `$(icon)` syntax, for names in accessibility labels and status bar menu entries. */
+/** Removes `$(icon)` syntax, for the `name` of a status bar item, which shows as plain text in VS Code's status bar menu. */
 export function stripIcons(text: string): string {
   return text.replace(ANY_ICON_SYNTAX, '');
 }
@@ -118,7 +118,7 @@ export function pinAction(item: TaskItem): 'pin' | 'unpin' | 'revealPinComment' 
   return item.pinSource === 'comment' ? 'revealPinComment' : 'unpin';
 }
 
-/** Short tooltip of the main item in `click` mode, for example "5 tasks, 1 running". */
+/** The task counts for the short tooltip of the main item in `click` mode: "No tasks", "5 tasks" or "5 tasks, 1 running". */
 export function summaryText(view: TaskView): string {
   const items = allItems(view);
   if (items.length === 0) {

@@ -94,6 +94,7 @@ export class StatusBarPresenter implements vscode.Disposable {
     // An empty text would hide the item and leave no way to open the list with the mouse.
     this.main.text = mainLabel.trim() === '' ? DEFAULT_SETTINGS.mainLabel : mainLabel;
     this.main.color = toForeground(mainColor);
+    // A lazy tooltip is proposed API only, so the hover is rebuilt on every view.
     this.main.tooltip = openOn === 'hover' ? buildHoverMarkdown(view) : `Task Bar: ${summaryText(view)}`;
     this.main.show();
   }
@@ -117,6 +118,7 @@ export class StatusBarPresenter implements vscode.Disposable {
     });
   }
 
+  /** Makes the button of a task at its place. Priority is `MAIN_PRIORITY - 1 - index`. The id stays the same for a task. */
   private createButton(item: TaskItem, index: number): PlacedButton {
     const taskId = item.entry.id;
     const statusItem = createItem(`${this.prefix}.task.${taskId}`, MAIN_PRIORITY - 1 - index);
@@ -126,9 +128,11 @@ export class StatusBarPresenter implements vscode.Disposable {
 
   /** Copies a task's text, colors and tooltip onto its button. */
   private render(statusItem: vscode.StatusBarItem, item: TaskItem): void {
+    // The name is the label in VS Code's status bar menu, where the user can hide a single button.
     const name = stripIcons(displayName(item)).trim() || item.entry.label;
     statusItem.name = `Task Bar: ${name}`;
     statusItem.text = buttonText(item);
+    // With a background set, VS Code replaces this color with the matching error or warning foreground.
     statusItem.color = toForeground(item.color);
     statusItem.backgroundColor = toBackground(item.backgroundColor);
     // The detail comes from a task file, so it is always a plain string, never Markdown.

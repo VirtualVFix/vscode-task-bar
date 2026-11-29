@@ -3,12 +3,12 @@ import { COMMANDS } from '../constants';
 import type { TaskGroup, TaskItem, TaskView } from '../model';
 import { COMMENT_PIN_TOOLTIP, commandUri, displayName, escapeMarkdown, groupItems, pinAction, withIconText } from './text';
 
-/** Only our own commands may run from the hover. VS Code's Run Task stays out, the QuickPick has that row. */
+/** Only our own commands may run from a hover link. VS Code's Run Task stays out, the QuickPick has that row. */
 const ENABLED_COMMANDS = [COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem];
 
 /**
- * Most task rows the hover shows. VS Code cuts hover Markdown at 100000 characters, and a row is about 600 to 800
- * with its four double-encoded links, so 50 rows stay well under the cut.
+ * Most task rows the hover shows. VS Code cuts hover Markdown at 100000 characters, and a row carries three
+ * double-encoded links (run, go to definition, pin), so the cap keeps the text well under the cut.
  */
 export const HOVER_ROW_LIMIT = 50;
 
@@ -50,8 +50,12 @@ function moreLine(hidden: number): string {
   return `${hidden} more ${hidden === 1 ? 'task' : 'tasks'}. Click to open the task list.`;
 }
 
-/** The task list as trusted Markdown for the main item's tooltip in `hover` mode. */
+/**
+ * The task list as Markdown for the main item's tooltip in `hover` mode, with links that run only our own commands.
+ * Mouse only: VS Code hides a hover on any key press, so keyboard users open the QuickPick instead.
+ */
 export function buildHoverMarkdown(view: TaskView): vscode.MarkdownString {
+  // The second argument turns on `$(icon)` rendering.
   const md = new vscode.MarkdownString(undefined, true);
   md.isTrusted = { enabledCommands: ENABLED_COMMANDS };
   const blocks: string[] = [];

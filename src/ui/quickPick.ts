@@ -29,6 +29,7 @@ export function rowIconPath(task: TaskItem): { iconPath?: vscode.ThemeIcon } {
   return icon === undefined ? {} : { iconPath: new vscode.ThemeIcon(icon) };
 }
 
+/** A row button with a codicon. It has no color: VS Code drops it in a QuickPick. */
 function rowButton(action: RowAction, icon: string, tooltip: string): RowButton {
   return { action, iconPath: new vscode.ThemeIcon(icon), tooltip };
 }
@@ -75,6 +76,7 @@ export function buildPickItems(view: TaskView): TaskPickItem[] {
     }
     items.push(...rows.map(taskRow));
   }
+  // An unlabeled separator is a plain line above the "Run Task..." row.
   items.push(separator(''));
   items.push({ type: 'runTask', label: 'Run Task...', iconPath: new vscode.ThemeIcon('play'), alwaysShow: true });
   return items;
@@ -85,7 +87,11 @@ function isRowButton(button: vscode.QuickInputButton): button is RowButton {
   return 'action' in button;
 }
 
-/** The task list QuickPick. At most one is open at a time. */
+/**
+ * The task list QuickPick. At most one is open at a time.
+ * Row buttons show only on the hovered row and can't be reached with the keyboard, so `Pin Task...` and
+ * `Unpin Task...` are the keyboard path.
+ */
 export class TaskList implements vscode.Disposable {
   private open: { readonly quickPick: vscode.QuickPick<TaskPickItem>; readonly listeners: vscode.Disposable } | undefined;
 
@@ -131,7 +137,7 @@ export class TaskList implements vscode.Disposable {
     quickPick.show();
   }
 
-  /** Handles accepting an entry: runs the task or VS Code's Run Task picker, then closes the list. */
+  /** Handles accepting an entry: closes the list, then runs the task or opens VS Code's Run Task picker. */
   async accept(item: TaskPickItem): Promise<void> {
     if (item.type === 'task') {
       this.hide();

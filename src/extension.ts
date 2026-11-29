@@ -1,4 +1,4 @@
-// Section C owns this file. It wires the services from section B to the UI.
+// Entry point: connects the services to the UI and the commands.
 import * as vscode from 'vscode';
 import type { TaskBarExtensionApi } from './contracts';
 import { createServices } from './integration';
@@ -9,7 +9,7 @@ import { createUi } from './ui';
 export function activate(context: vscode.ExtensionContext): TaskBarExtensionApi {
   const services = createServices(context);
   const ui = createUi(services);
-  // The UI goes before the services it listens to.
+  // Disposed in this order, so the commands and the UI let go of the services before the services shut down.
   context.subscriptions.push(registerCommands(ui.handlers), ui, services);
   return { services };
 }
