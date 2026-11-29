@@ -37,6 +37,14 @@ npm run package
 - Shows a spinner on the row and the button while a task runs.
 - Adds completion for `options.statusbar` in `tasks.json` and in `.code-workspace` files.
 
+The main item and the pinned task buttons. `dev` is running, `deploy` has a warning background:
+
+![The Tasks item and pinned task buttons in the status bar](docs/images/status-bar.png)
+
+The task list in the main item's tooltip, grouped by folder, with Go to Definition and Pin links on each row:
+
+![The task list above the Tasks item](docs/images/task-list-above-item.png)
+
 ### How it differs from Tasks
 - Tasks puts every task on its own button. Task Bar puts only pinned tasks on buttons. Set `taskBar.statusBar.items` to `all` to get a button for every task again.
 - Task Bar has a grouped list, a folder scope, pinning and four sort modes. Tasks has none of these.
@@ -45,6 +53,8 @@ npm run package
 
 ## The task list
 The list opens as a QuickPick at the top of the window. Type to filter by name or detail.
+
+![The task list as a QuickPick, grouped by folder](docs/images/task-list.png)
 
 With two or more groups, a header named after each folder separates them. The tasks of the `.code-workspace` file form a group called Workspace, after the folders. With one group there are no headers. A folder with no visible tasks has no group.
 
