@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2A303C"/><stop offset="1" stop-color="#1B1F28"/></linearGradient>
+    <clipPath id="tile"><rect x="8" y="8" width="240" height="240" rx="52"/></clipPath>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+  <!-- checklist -->
+  <rect x="44" y="50" width="28" height="28" rx="7" fill="#3FB950"/>
+  <path d="M51 64 l6 6 l10 -12" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="84" y="57" width="74" height="14" rx="7" fill="#E6EDF3"/>
+  <rect x="44" y="94" width="28" height="28" rx="7" fill="#3FB950"/>
+  <path d="M51 108 l6 6 l10 -12" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="84" y="101" width="96" height="14" rx="7" fill="#8B949E"/>
+  <rect x="44" y="138" width="28" height="28" rx="7" fill="none" stroke="#8B949E" stroke-width="5"/>
+  <rect x="84" y="145" width="62" height="14" rx="7" fill="#8B949E"/>
+  <!-- pushpin on the first task -->
+  <g transform="rotate(35 196 62)" fill="#F6B53D">
+    <rect x="182" y="36" width="28" height="9" rx="3"/>
+    <path d="M186 45 h20 l-3 20 h-14 z"/>
+    <rect x="178" y="64" width="36" height="7" rx="3.5"/>
+    <rect x="194.5" y="71" width="3" height="18" rx="1.5"/>
+  </g>
+  <!-- status bar -->
+  <g clip-path="url(#tile)"><rect x="0" y="192" width="256" height="64" fill="#0E7AD6"/></g>
+  <rect x="30" y="207" width="46" height="22" rx="6" fill="#FFFFFF" fill-opacity="0.35"/>
+  <rect x="86" y="207" width="62" height="22" rx="6" fill="#FFFFFF"/>
+  <rect x="158" y="207" width="40" height="22" rx="6" fill="#FFFFFF" fill-opacity="0.35"/>
+</svg>

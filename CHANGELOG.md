@@ -10,6 +10,9 @@ All notable changes to Task Bar are listed here, newest first.
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
+## 0.1.1
+- Adds the extension icon.
+
 ## 0.1.0
 - First release. Replaces the Tasks extension (`actboy168.tasks`).
 - Reads the tasks of every workspace folder (`.vscode/tasks.json`) and of the `.code-workspace` file.
