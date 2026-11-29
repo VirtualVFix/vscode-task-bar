@@ -3,7 +3,7 @@ import { COMMANDS } from '../constants';
 import type { TaskBarServices } from '../contracts';
 import type { TaskEntry, TaskItem, TaskView } from '../model';
 import { rowIconPath, type TaskList } from './quickPick';
-import { allItems, displayName, pinAction } from './text';
+import { allItems, displayName, groupLabel, pinAction } from './text';
 
 /** A command handler, as passed to `registerCommand`. */
 export type CommandHandler = (...args: unknown[]) => Promise<void>;
@@ -53,7 +53,7 @@ async function pickTask(view: TaskView, pinned: boolean, placeHolder: string): P
   const choices: TaskChoice[] = view.groups.flatMap((group) =>
     (pinned ? group.pinned : group.unpinned).map((task) => ({
       label: displayName(task),
-      ...(view.showGroupHeaders ? { description: group.folder.name } : {}),
+      ...(view.showGroupHeaders ? { description: groupLabel(group) } : {}),
       ...rowIconPath(task),
       task,
     })),

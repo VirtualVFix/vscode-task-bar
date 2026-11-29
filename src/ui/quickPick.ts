@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { VSCODE_RUN_TASK_COMMAND } from '../constants';
 import type { TaskBarServices } from '../contracts';
 import type { TaskItem, TaskView } from '../model';
-import { COMMENT_PIN_TOOLTIP, displayName, groupItems, pinAction, rowIconId } from './text';
+import { COMMENT_PIN_TOOLTIP, displayName, groupItems, groupLabel, pinAction, rowIconId } from './text';
 
 /** What a row button does. */
 export type RowAction = 'goToDefinition' | 'pin' | 'unpin' | 'revealPinComment';
@@ -72,7 +72,7 @@ export function buildPickItems(view: TaskView): TaskPickItem[] {
       continue;
     }
     if (view.showGroupHeaders) {
-      items.push(separator(group.folder.name));
+      items.push(separator(groupLabel(group)));
     }
     items.push(...rows.map(taskRow));
   }

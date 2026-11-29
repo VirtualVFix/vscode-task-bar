@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { COMMANDS } from '../constants';
 import type { TaskGroup, TaskItem, TaskView } from '../model';
-import { COMMENT_PIN_TOOLTIP, commandUri, displayName, escapeMarkdown, groupItems, pinAction, withIconText } from './text';
+import { COMMENT_PIN_TOOLTIP, commandUri, displayName, escapeMarkdown, groupItems, groupLabel, pinAction, withIconText } from './text';
 
 /** Only our own commands may run from a hover link. VS Code's Run Task stays out, the QuickPick has that row. */
 const ENABLED_COMMANDS = [COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem];
@@ -42,7 +42,7 @@ function rowLine(item: TaskItem): string {
 
 /** The bold folder name of a group header. A blank name falls back to "Folder". */
 function groupHeader(group: TaskGroup): string {
-  return `**${escapeMarkdown(group.folder.name.trim() || 'Folder')}**`;
+  return `**${escapeMarkdown(groupLabel(group))}**`;
 }
 
 /** The text after the last row when rows were cut. */

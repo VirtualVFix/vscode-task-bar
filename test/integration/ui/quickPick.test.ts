@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { VSCODE_RUN_TASK_COMMAND } from '../../../src/constants';
 import type { TaskView } from '../../../src/model';
 import { buildPickItems, TaskList, type RowAction, type RowButton, type TaskPickItem } from '../../../src/ui/quickPick';
-import { ALPHA, BETA, group, item, listOrder, pinnedItem, view } from './builders';
+import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view } from './builders';
 import { FAKE_FAILURE, FakeServices, type FakeServicesOptions } from './fakeServices';
 import { closeQuickOpen, delay, stubExecuteCommand, waitFor, type ExecuteCommandStub } from './helpers';
 
@@ -64,6 +64,14 @@ describe('ui quick pick', () => {
       const betaAt = items.findIndex((i) => i.type === 'separator' && i.label === 'beta');
       assert.ok(betaAt > 0, 'beta separator');
       assert.equal(items.indexOf(rowFor(items, serve.entry.id)), betaAt + 1);
+    });
+
+    it('trims the folder name of a separator and falls back to "Folder" when it is blank', () => {
+      const blank = folder('   ', 'file:///work/blank');
+      const spaced = folder('  gamma  ', 'file:///work/gamma');
+      const v = view({ groups: [group(blank, [], [item('x', { folder: blank })]), group(spaced, [], [item('y', { folder: spaced })])] });
+      const labels = buildPickItems(v).flatMap((i) => (i.type === 'separator' ? [i.label] : []));
+      assert.deepEqual(labels, ['Folder', 'gamma', '']);
     });
 
     it('has no folder separators without showGroupHeaders', () => {
@@ -183,7 +191,7 @@ describe('ui quick pick', () => {
 
     it('tells the user the comment-pin button opens the pin comment', () => {
       const reveal = buttonFor(rowFor(buildPickItems(twoGroups), watch.entry.id), 'revealPinComment');
-      assert.equal(reveal.tooltip, 'Pinned by a comment in the task file: open it');
+      assert.equal(reveal.tooltip, 'Pinned by a comment in the task file: open it to unpin');
     });
 
     it('gives an item with pinned false a pin button even with a comment pin source', () => {

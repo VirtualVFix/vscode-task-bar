@@ -103,6 +103,17 @@ describe('ui status bar', () => {
       assert.ok(typeof tooltip === 'string' && tooltip.includes(summaryText(v)), String(tooltip));
     });
 
+    for (const openOn of ['click', 'hover'] as const) {
+      it(`has a plain accessibility label with the counts in ${openOn} mode`, () => {
+        const p = create();
+        const v = viewWith([a], openOn, '$(rocket) My tasks');
+        p.update(v);
+        const label = mainOf(p).accessibilityInformation?.label ?? '';
+        assert.equal(label, `Task Bar: ${summaryText(v)}`);
+        assert.ok(!label.includes('$(') && !label.includes('command:'), label);
+      });
+    }
+
     it('has the task list as a Markdown tooltip in hover mode', () => {
       const p = create();
       const v = viewWith([a, b], 'hover');
@@ -284,6 +295,12 @@ describe('ui status bar', () => {
         assert.ok(!(btn.item.tooltip instanceof vscode.MarkdownString), `tooltip of ${btn.taskId}`);
       }
       assert.equal(p.buttons[0]?.item.tooltip, '[x](command:evil)');
+    });
+
+    it('gives a button an accessibility label without icon ids, with running state and detail', () => {
+      const p = create();
+      p.update(viewWith([{ ...a, name: '$(beaker) Alpha', running: true, detail: 'Builds it' }]));
+      assert.equal(onlyButton(p).accessibilityInformation?.label, 'Alpha, running, Builds it');
     });
 
     it('runs the task by id on click', () => {

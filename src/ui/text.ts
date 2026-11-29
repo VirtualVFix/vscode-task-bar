@@ -17,7 +17,7 @@ const HTML_ENTITIES: Readonly<Record<string, string>> = { '<': '&lt;', '>': '&gt
 const PUNCTUATION = /[!-/:-@[-`{-~]/g;
 
 /** The tooltip of a pin that a comment in the task file makes. The only way to change it is to open the file. */
-export const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it';
+export const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it to unpin';
 
 /** The codicon id of a task: its icon, spinning while it runs. A running task without an icon gets `sync~spin`. */
 export function rowIconId(item: TaskItem): string | undefined {
@@ -57,6 +57,11 @@ export function allItems(view: TaskView): TaskItem[] {
 /** What a task is called in lists and tooltips: its name, or the entry label when the name is blank. */
 export function displayName(item: TaskItem): string {
   return item.name.trim() || item.entry.label;
+}
+
+/** The name of a group in list headers: the trimmed folder name, or "Folder" when it is blank. */
+export function groupLabel(group: TaskGroup): string {
+  return group.folder.name.trim() || 'Folder';
 }
 
 /** Removes `$(icon)` syntax, for the `name` of a status bar item, which shows as plain text in VS Code's status bar menu. */
@@ -127,4 +132,20 @@ export function summaryText(view: TaskView): string {
   const running = items.filter((i) => i.running).length;
   const total = `${items.length} ${items.length === 1 ? 'task' : 'tasks'}`;
   return running > 0 ? `${total}, ${running} running` : total;
+}
+
+/**
+ * What a screen reader says for the main item. Without it VS Code reads the icon ids and the whole tooltip,
+ * which in `hover` mode is the raw Markdown with its command links.
+ */
+export function mainAccessibilityLabel(view: TaskView): string {
+  return `Task Bar: ${summaryText(view)}`;
+}
+
+/** What a screen reader says for a task button: the name without icon ids, whether it runs, and the detail. */
+export function buttonAccessibilityLabel(item: TaskItem): string {
+  const name = stripIcons(displayName(item)).trim() || item.entry.label;
+  const running = item.running ? ', running' : '';
+  const detail = item.detail?.trim() ? `, ${item.detail.trim()}` : '';
+  return `${name}${running}${detail}`;
 }

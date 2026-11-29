@@ -7,7 +7,7 @@ import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view, type Vie
 import { autolinkStarts, commandLinks, EMAIL_LIKE, linksTo, renderableIconIds, unescapeMarkdown } from './helpers';
 
 /** The one tooltip of a comment pin, in the hover and in the list. */
-const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it';
+const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it to unpin';
 
 const OUR_LINK_COMMANDS = [COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem];
 

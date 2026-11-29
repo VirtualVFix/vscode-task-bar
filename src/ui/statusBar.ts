@@ -3,7 +3,7 @@ import { COMMANDS } from '../constants';
 import { DEFAULT_SETTINGS, type TaskItem, type TaskView } from '../model';
 import { toBackground, toForeground } from './colors';
 import { buildHoverMarkdown } from './hover';
-import { buttonText, displayName, stripIcons, summaryText } from './text';
+import { buttonAccessibilityLabel, buttonText, displayName, mainAccessibilityLabel, stripIcons, summaryText } from './text';
 
 /** Options for the presenter. Tests pass their own id prefix, so their items don't clash with the extension's. */
 export interface PresenterOptions {
@@ -96,6 +96,7 @@ export class StatusBarPresenter implements vscode.Disposable {
     this.main.color = toForeground(mainColor);
     // A lazy tooltip is proposed API only, so the hover is rebuilt on every view.
     this.main.tooltip = openOn === 'hover' ? buildHoverMarkdown(view) : `Task Bar: ${summaryText(view)}`;
+    this.main.accessibilityInformation = { label: mainAccessibilityLabel(view), role: 'button' };
     this.main.show();
   }
 
@@ -137,6 +138,7 @@ export class StatusBarPresenter implements vscode.Disposable {
     statusItem.backgroundColor = toBackground(item.backgroundColor);
     // The detail comes from a task file, so it is always a plain string, never Markdown.
     statusItem.tooltip = item.detail || undefined;
+    statusItem.accessibilityInformation = { label: buttonAccessibilityLabel(item), role: 'button' };
     statusItem.show();
   }
 }
