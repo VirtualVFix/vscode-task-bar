@@ -1,5 +1,5 @@
 // Pure text helpers for the UI. No `vscode` import, so unit tests can use them too.
-import type { TaskItem, TaskView } from '../model';
+import type { TaskGroup, TaskItem, TaskView } from '../model';
 
 /** Codicon syntax in a label: `$(id)` or `$(id~spin)`. Lowercase only, like VS Code's own labels. */
 const ICON_SYNTAX = /\$\([a-z0-9-]+(?:~spin)?\)/g;
@@ -26,10 +26,25 @@ export function iconText(item: TaskItem): string {
   return id === undefined ? '' : `$(${id})`;
 }
 
+/** `text` after the task's icon part and a space, or `text` alone when the task shows no icon. */
+export function withIconText(item: TaskItem, text: string): string {
+  const icon = iconText(item);
+  return icon === '' ? text : `${icon} ${text}`;
+}
+
 /** Status bar text of a task button: icon part, a space, then the name. */
 export function buttonText(item: TaskItem): string {
-  const icon = iconText(item);
-  return icon === '' ? item.name : `${icon} ${item.name}`;
+  return withIconText(item, item.name);
+}
+
+/** The rows of a group in list order: pinned first, then unpinned. */
+export function groupItems(group: TaskGroup): TaskItem[] {
+  return [...group.pinned, ...group.unpinned];
+}
+
+/** Every task of the view in list order, across all groups. */
+export function allItems(view: TaskView): TaskItem[] {
+  return view.groups.flatMap(groupItems);
 }
 
 /** Removes `$(icon)` syntax, for names in accessibility labels and status bar menu entries. */
@@ -37,6 +52,7 @@ export function stripIcons(text: string): string {
   return text.replace(ANY_ICON_SYNTAX, '');
 }
 
+/** Escapes Markdown and HTML specials in text that has no icons to keep. */
 function escapePlain(text: string): string {
   return text
     .replace(BACKSLASH_ESCAPED, (c) => `\\${c}`)
@@ -81,7 +97,7 @@ export function commandUri(command: string, args: readonly unknown[]): string {
 
 /** Short tooltip of the main item in `click` mode, for example "5 tasks, 1 running". */
 export function summaryText(view: TaskView): string {
-  const items = view.groups.flatMap((g) => [...g.pinned, ...g.unpinned]);
+  const items = allItems(view);
   if (items.length === 0) {
     return 'No tasks';
   }

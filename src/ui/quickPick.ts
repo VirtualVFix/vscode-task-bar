@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { VSCODE_RUN_TASK_COMMAND } from '../constants';
 import type { TaskBarServices } from '../contracts';
 import type { TaskItem, TaskView } from '../model';
-import { rowIconId } from './text';
+import { groupItems, rowIconId } from './text';
 
 /** What a row button does. */
 export type RowAction = 'goToDefinition' | 'pin' | 'unpin' | 'revealPinComment';
@@ -20,10 +20,20 @@ export type TaskPickItem =
 
 const PLACEHOLDER = 'Select a task to run';
 
+/**
+ * The `iconPath` of a task row, spread into a QuickPick item. Empty when the task shows no icon.
+ * VS Code drops the color of a ThemeIcon in a QuickPick, so the icon is plain.
+ */
+export function rowIconPath(task: TaskItem): { iconPath?: vscode.ThemeIcon } {
+  const icon = rowIconId(task);
+  return icon === undefined ? {} : { iconPath: new vscode.ThemeIcon(icon) };
+}
+
 function rowButton(action: RowAction, icon: string, tooltip: string): RowButton {
   return { action, iconPath: new vscode.ThemeIcon(icon), tooltip };
 }
 
+/** The row buttons: go to definition, then the pin toggle. */
 function buttonsFor(task: TaskItem): RowButton[] {
   const definition = rowButton('goToDefinition', 'go-to-file', 'Go to Definition');
   if (!task.pinned) {
@@ -36,36 +46,39 @@ function buttonsFor(task: TaskItem): RowButton[] {
 }
 
 function taskRow(task: TaskItem): TaskPickItem {
-  const icon = rowIconId(task);
-  // VS Code drops the color of a ThemeIcon in a QuickPick, so the icon is plain.
   return {
     type: 'task',
     task,
     label: task.name,
     ...(task.detail ? { description: task.detail } : {}),
-    ...(icon === undefined ? {} : { iconPath: new vscode.ThemeIcon(icon) }),
+    ...rowIconPath(task),
     buttons: buttonsFor(task),
   };
+}
+
+function separator(label: string): TaskPickItem {
+  return { type: 'separator', kind: vscode.QuickPickItemKind.Separator, label };
 }
 
 /** Builds the QuickPick entries for a view: separators, pinned then unpinned rows, then the "Run Task..." row. */
 export function buildPickItems(view: TaskView): TaskPickItem[] {
   const items: TaskPickItem[] = [];
   for (const group of view.groups) {
-    const rows = [...group.pinned, ...group.unpinned];
+    const rows = groupItems(group);
     if (rows.length === 0) {
       continue;
     }
     if (view.showGroupHeaders) {
-      items.push({ type: 'separator', kind: vscode.QuickPickItemKind.Separator, label: group.folder.name });
+      items.push(separator(group.folder.name));
     }
     items.push(...rows.map(taskRow));
   }
-  items.push({ type: 'separator', kind: vscode.QuickPickItemKind.Separator, label: '' });
+  items.push(separator(''));
   items.push({ type: 'runTask', label: 'Run Task...', iconPath: new vscode.ThemeIcon('play'), alwaysShow: true });
   return items;
 }
 
+/** True for the buttons this list made, which carry their action. */
 function isRowButton(button: vscode.QuickInputButton): button is RowButton {
   return 'action' in button;
 }
@@ -151,6 +164,7 @@ export class TaskList implements vscode.Disposable {
     this.close();
   }
 
+  /** Closes the list if it is open. */
   dispose(): void {
     this.close();
   }
@@ -161,8 +175,8 @@ export class TaskList implements vscode.Disposable {
     const activeId = active?.type === 'task' ? active.task.entry.id : undefined;
     const items = buildPickItems(view);
     quickPick.items = items;
-    const same = items.find((i) => i.type === 'task' && i.task.entry.id === activeId);
-    if (activeId !== undefined && same) {
+    const same = activeId === undefined ? undefined : items.find((i) => i.type === 'task' && i.task.entry.id === activeId);
+    if (same) {
       quickPick.activeItems = [same];
     }
   }

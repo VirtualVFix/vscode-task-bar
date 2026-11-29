@@ -19,11 +19,15 @@ export interface TaskButton {
 
 /** Priority of the main item. Buttons follow with one less per position, so they sit to its right. */
 const MAIN_PRIORITY = 100;
+/** Every item sits on the left, next to the main item. */
 const ALIGNMENT = vscode.StatusBarAlignment.Left;
 
 /**
- * Creates a status bar item. The extension host gives an id it has seen before the priority it had the first time,
- * so a button that moved would keep its old place. Then the item is made again under an id that carries the priority.
+ * Creates a status bar item at `priority`, falling back to the id `<id>@<priority>` when needed.
+ * Why: the extension host caches the alignment and priority of every id it has seen for the whole session, even after
+ * dispose, and priority is read-only. So a button that moved (reorder, new pin, sort change) would come back at its
+ * old place under its old id. When VS Code hands back a different priority, the item is made again under an id
+ * that carries the priority, which VS Code hasn't seen at that place yet.
  */
 function createItem(id: string, priority: number): vscode.StatusBarItem {
   const created = vscode.window.createStatusBarItem(id, ALIGNMENT, priority);
@@ -34,7 +38,7 @@ function createItem(id: string, priority: number): vscode.StatusBarItem {
   return vscode.window.createStatusBarItem(`${id}@${priority}`, ALIGNMENT, priority);
 }
 
-/** A button remembers its position: priority is read-only, so a moved button is created again. */
+/** A button and its index in the status bar. A button whose index changes is created again, see `createItem`. */
 interface PlacedButton extends TaskButton {
   readonly index: number;
 }
@@ -65,6 +69,7 @@ export class StatusBarPresenter implements vscode.Disposable {
     this.updateButtons(view.buttons);
   }
 
+  /** Disposes the main item and every button. */
   dispose(): void {
     this.main?.dispose();
     this.main = undefined;
@@ -72,6 +77,7 @@ export class StatusBarPresenter implements vscode.Disposable {
     this.placed = [];
   }
 
+  /** Creates, updates or removes the main item for the `openOn` mode. */
   private updateMain(view: TaskView): void {
     const { openOn, mainLabel, mainColor } = view.settings;
     if (openOn === 'commandPalette') {
@@ -92,6 +98,7 @@ export class StatusBarPresenter implements vscode.Disposable {
     this.main.show();
   }
 
+  /** Keeps buttons whose task stayed at the same index and recreates the rest. */
   private updateButtons(items: readonly TaskItem[]): void {
     const keep = new Map<string, PlacedButton>();
     items.forEach((item, index) => {
@@ -117,6 +124,7 @@ export class StatusBarPresenter implements vscode.Disposable {
     return { taskId, item: statusItem, index };
   }
 
+  /** Copies a task's text, colors and tooltip onto its button. */
   private render(statusItem: vscode.StatusBarItem, item: TaskItem): void {
     const name = stripIcons(item.name).trim() || item.entry.label;
     statusItem.name = `Task Bar: ${name}`;

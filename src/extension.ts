@@ -14,6 +14,5 @@ export function activate(context: vscode.ExtensionContext): TaskBarExtensionApi 
   return { services };
 }
 
-export function deactivate(): void {
-  // Everything is disposed through `context.subscriptions`.
-}
+/** Nothing to do: everything is disposed through `context.subscriptions`. */
+export function deactivate(): void {}
