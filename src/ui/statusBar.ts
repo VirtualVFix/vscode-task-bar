@@ -1,0 +1,144 @@
+import * as vscode from 'vscode';
+import { COMMANDS } from '../constants';
+import { DEFAULT_SETTINGS, type TaskItem, type TaskView } from '../model';
+import { toBackground, toForeground } from './colors';
+import { buildHoverMarkdown } from './hover';
+import { buttonAccessibilityLabel, buttonText, displayName, mainAccessibilityLabel, stripIcons, summaryText } from './text';
+
+/** Options for the presenter. Tests pass their own id prefix, so their items don't clash with the extension's. */
+export interface PresenterOptions {
+  /** Prefix of every status bar item id. Default `taskBar`. */
+  idPrefix?: string;
+}
+
+/** A task button and the task it belongs to. */
+export interface TaskButton {
+  readonly taskId: string;
+  readonly item: vscode.StatusBarItem;
+}
+
+/** Priority of the main item. Buttons follow with one less per position, so they sit to its right. */
+const MAIN_PRIORITY = 100;
+/** Every item sits on the left, next to the main item. */
+const ALIGNMENT = vscode.StatusBarAlignment.Left;
+
+/**
+ * Creates a status bar item at `priority`, falling back to the id `<id>@<priority>` when needed.
+ * Why: the extension host caches the alignment and priority of every id it has seen for the whole session, even after
+ * dispose, and priority is read-only. So a button that moved (reorder, new pin, sort change) would come back at its
+ * old place under its old id. When VS Code hands back a different priority, the item is made again under an id
+ * that carries the priority, which VS Code hasn't seen at that place yet.
+ */
+function createItem(id: string, priority: number): vscode.StatusBarItem {
+  const created = vscode.window.createStatusBarItem(id, ALIGNMENT, priority);
+  if (created.priority === priority) {
+    return created;
+  }
+  created.dispose();
+  return vscode.window.createStatusBarItem(`${id}@${priority}`, ALIGNMENT, priority);
+}
+
+/** A button and its index in the status bar. A button whose index changes is created again, see `createItem`. */
+interface PlacedButton extends TaskButton {
+  readonly index: number;
+}
+
+/** Renders the main item and the task buttons, updating them in place on each view. */
+export class StatusBarPresenter implements vscode.Disposable {
+  private readonly prefix: string;
+  private main: vscode.StatusBarItem | undefined;
+  private placed: PlacedButton[] = [];
+
+  constructor(options: PresenterOptions = {}) {
+    this.prefix = options.idPrefix ?? 'taskBar';
+  }
+
+  /** The main item, undefined in `commandPalette` mode. */
+  get mainItem(): vscode.StatusBarItem | undefined {
+    return this.main;
+  }
+
+  /** The task buttons in status bar order. */
+  get buttons(): readonly TaskButton[] {
+    return this.placed;
+  }
+
+  /** Renders the view: creates, updates and disposes items as needed. */
+  update(view: TaskView): void {
+    this.updateMain(view);
+    this.updateButtons(view.buttons);
+  }
+
+  /** Disposes the main item and every button. */
+  dispose(): void {
+    this.main?.dispose();
+    this.main = undefined;
+    this.placed.forEach((button) => button.item.dispose());
+    this.placed = [];
+  }
+
+  /** Creates, updates or removes the main item for the `openOn` mode. */
+  private updateMain(view: TaskView): void {
+    const { openOn, mainLabel, mainColor } = view.settings;
+    if (openOn === 'commandPalette') {
+      this.main?.dispose();
+      this.main = undefined;
+      return;
+    }
+    if (!this.main) {
+      const created = vscode.window.createStatusBarItem(`${this.prefix}.main`, ALIGNMENT, MAIN_PRIORITY);
+      created.name = 'Task Bar';
+      created.command = COMMANDS.showTasks;
+      this.main = created;
+    }
+    // An empty text would hide the item and leave no way to open the list with the mouse.
+    this.main.text = mainLabel.trim() === '' ? DEFAULT_SETTINGS.mainLabel : mainLabel;
+    this.main.color = toForeground(mainColor);
+    // A lazy tooltip is proposed API only, so the hover is rebuilt on every view.
+    this.main.tooltip = openOn === 'hover' ? buildHoverMarkdown(view) : `Task Bar: ${summaryText(view)}`;
+    this.main.accessibilityInformation = { label: mainAccessibilityLabel(view), role: 'button' };
+    this.main.show();
+  }
+
+  /** Keeps buttons whose task stayed at the same index and recreates the rest. */
+  private updateButtons(items: readonly TaskItem[]): void {
+    const keep = new Map<string, PlacedButton>();
+    items.forEach((item, index) => {
+      const existing = this.placed.find((button) => button.taskId === item.entry.id);
+      if (existing && existing.index === index) {
+        keep.set(existing.taskId, existing);
+      }
+    });
+    // Dispose first: a new item must not share its id with one that is still alive.
+    this.placed.filter((button) => keep.get(button.taskId) !== button).forEach((button) => button.item.dispose());
+
+    this.placed = items.map((item, index) => {
+      const button = keep.get(item.entry.id) ?? this.createButton(item, index);
+      this.render(button.item, item);
+      return button;
+    });
+  }
+
+  /** Makes the button of a task at its place. Priority is `MAIN_PRIORITY - 1 - index`. The id stays the same for a task. */
+  private createButton(item: TaskItem, index: number): PlacedButton {
+    const taskId = item.entry.id;
+    const statusItem = createItem(`${this.prefix}.task.${taskId}`, MAIN_PRIORITY - 1 - index);
+    statusItem.command = { title: 'Run Task', command: COMMANDS.runTask, arguments: [taskId] };
+    return { taskId, item: statusItem, index };
+  }
+
+  /** Copies a task's text, colors and tooltip onto its button. */
+  private render(statusItem: vscode.StatusBarItem, item: TaskItem): void {
+    // The name is the label in VS Code's status bar menu, where the user can hide a single button.
+    const name = stripIcons(displayName(item)).trim() || item.entry.label;
+    statusItem.name = `Task Bar: ${name}`;
+    statusItem.text = buttonText(item);
+    // With a background set, VS Code replaces this color with the matching error or warning foreground.
+    statusItem.color = toForeground(item.color);
+    statusItem.backgroundColor = toBackground(item.backgroundColor);
+    // The detail comes from a task file, so it is always a plain string, never Markdown.
+    statusItem.tooltip = item.detail || undefined;
+    statusItem.accessibilityInformation = { label: buttonAccessibilityLabel(item), role: 'button' };
+    statusItem.show();
+  }
+}

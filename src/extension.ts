@@ -1,10 +1,18 @@
-// Section C owns this file. It wires the services from section B to the UI.
-import type * as vscode from 'vscode';
+// Entry point: connects the services to the UI and the commands.
+import * as vscode from 'vscode';
+import type { TaskBarExtensionApi } from './contracts';
+import { createServices } from './integration';
+import { registerCommands } from './ui/commands';
+import { createUi } from './ui';
 
-export function activate(_context: vscode.ExtensionContext): void {
-  // Filled in by section C. Returns a TaskBarExtensionApi (src/contracts.ts).
+/** Creates the services and the UI, registers the commands and returns the services for the tests. */
+export function activate(context: vscode.ExtensionContext): TaskBarExtensionApi {
+  const services = createServices(context);
+  const ui = createUi(services);
+  // Disposed in this order, so the commands and the UI let go of the services before the services shut down.
+  context.subscriptions.push(registerCommands(ui.handlers), ui, services);
+  return { services };
 }
 
-export function deactivate(): void {
-  // Nothing yet.
-}
+/** Nothing to do: everything is disposed through `context.subscriptions`. */
+export function deactivate(): void {}

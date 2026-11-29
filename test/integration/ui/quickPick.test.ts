@@ -1,0 +1,518 @@
+import * as assert from 'node:assert/strict';
+import * as vscode from 'vscode';
+import { VSCODE_RUN_TASK_COMMAND } from '../../../src/constants';
+import type { TaskView } from '../../../src/model';
+import { buildPickItems, TaskList, type RowAction, type RowButton, type TaskPickItem } from '../../../src/ui/quickPick';
+import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view } from './builders';
+import { FAKE_FAILURE, FakeServices, type FakeServicesOptions } from './fakeServices';
+import { closeQuickOpen, delay, stubExecuteCommand, waitFor, type ExecuteCommandStub } from './helpers';
+
+type TaskRow = Extract<TaskPickItem, { type: 'task' }>;
+
+function taskRows(items: readonly TaskPickItem[]): TaskRow[] {
+  return items.flatMap((i) => (i.type === 'task' ? [i] : []));
+}
+
+function rowFor(items: readonly TaskPickItem[], id: string): TaskRow {
+  const row = taskRows(items).find((r) => r.task.entry.id === id);
+  assert.ok(row, `no row for ${id}`);
+  return row;
+}
+
+/** The row's buttons typed as `RowButton`. `QuickPickItem.buttons` intersects with them and hides `action`. */
+function buttonsOf(row: TaskRow): readonly RowButton[] {
+  const buttons: readonly RowButton[] = row.buttons;
+  return buttons;
+}
+
+function actionsOf(row: TaskRow): RowAction[] {
+  return buttonsOf(row).map((b) => b.action);
+}
+
+function buttonFor(row: TaskRow, action: RowAction): RowButton {
+  const button = buttonsOf(row).find((b) => b.action === action);
+  assert.ok(button, `no ${action} button on ${row.task.entry.id}`);
+  return button;
+}
+
+function themeIconId(icon: TaskPickItem['iconPath']): string | undefined {
+  assert.ok(icon === undefined || icon instanceof vscode.ThemeIcon, 'row icons should be ThemeIcons');
+  return icon?.id;
+}
+
+const lint = pinnedItem('lint', { name: 'Lint', icon: { id: 'checklist' } });
+const build = item('build', { name: 'Build', detail: 'Compiles it', icon: { id: 'tools', color: 'terminal.ansiRed' } });
+const watch = pinnedItem('watch', { name: 'Watch', pinSource: 'comment' });
+const test = item('test', { folder: BETA, name: 'Test' });
+const serve = pinnedItem('serve', { folder: BETA, name: 'Serve' });
+
+const twoGroups = view({
+  groups: [group(ALPHA, [lint, watch], [build]), group(BETA, [serve], [test])],
+});
+
+const oneGroup = view({ groups: [group(ALPHA, [lint], [build])] });
+
+describe('ui quick pick', () => {
+  describe('buildPickItems', () => {
+    it('puts a separator named after each folder before its rows with showGroupHeaders', () => {
+      const items = buildPickItems(twoGroups);
+      const first = items[0];
+      assert.ok(first);
+      assert.equal(first.type, 'separator');
+      assert.equal(first.kind, vscode.QuickPickItemKind.Separator);
+      assert.equal(first.label, 'alpha');
+      const betaAt = items.findIndex((i) => i.type === 'separator' && i.label === 'beta');
+      assert.ok(betaAt > 0, 'beta separator');
+      assert.equal(items.indexOf(rowFor(items, serve.entry.id)), betaAt + 1);
+    });
+
+    it('trims the folder name of a separator and falls back to "Folder" when it is blank', () => {
+      const blank = folder('   ', 'file:///work/blank');
+      const spaced = folder('  gamma  ', 'file:///work/gamma');
+      const v = view({ groups: [group(blank, [], [item('x', { folder: blank })]), group(spaced, [], [item('y', { folder: spaced })])] });
+      const labels = buildPickItems(v).flatMap((i) => (i.type === 'separator' ? [i.label] : []));
+      assert.deepEqual(labels, ['Folder', 'gamma', '']);
+    });
+
+    it('has no folder separators without showGroupHeaders', () => {
+      const items = buildPickItems(oneGroup);
+      const separatorAt = items.flatMap((i, index) => (i.type === 'separator' ? [index] : []));
+      assert.deepEqual(separatorAt, [items.length - 2], 'only the separator before Run Task...');
+      assert.equal(items[0]?.type, 'task');
+    });
+
+    it('lists pinned rows before unpinned ones, per group, in view order', () => {
+      const rows = taskRows(buildPickItems(twoGroups));
+      assert.deepEqual(
+        rows.map((r) => r.task.entry.id),
+        listOrder(twoGroups).map((i) => i.entry.id),
+      );
+    });
+
+    it('marks separators with the separator kind', () => {
+      for (const i of buildPickItems(twoGroups)) {
+        assert.equal(i.kind === vscode.QuickPickItemKind.Separator, i.type === 'separator', i.label);
+      }
+    });
+
+    it('labels a row with the task name', () => {
+      assert.equal(rowFor(buildPickItems(oneGroup), build.entry.id).label, 'Build');
+    });
+
+    it('keeps icon syntax in a row label', () => {
+      const deploy = item('deploy', { name: '$(rocket) Deploy' });
+      const items = buildPickItems(view({ groups: [group(ALPHA, [], [deploy])] }));
+      assert.equal(rowFor(items, deploy.entry.id).label, '$(rocket) Deploy');
+    });
+
+    for (const blank of ['', '   ']) {
+      it(`labels a row with the entry label when the name is ${JSON.stringify(blank)}`, () => {
+        const unnamed = item('compile', { name: blank });
+        const items = buildPickItems(view({ groups: [group(ALPHA, [], [unnamed])] }));
+        assert.equal(rowFor(items, unnamed.entry.id).label, 'compile');
+      });
+    }
+
+    it('trims the name in a row label', () => {
+      const spaced = item('compile', { name: '  Build it  ' });
+      const items = buildPickItems(view({ groups: [group(ALPHA, [], [spaced])] }));
+      assert.equal(rowFor(items, spaced.entry.id).label, 'Build it');
+    });
+
+    it('describes a row with the task detail', () => {
+      assert.equal(rowFor(buildPickItems(oneGroup), build.entry.id).description, 'Compiles it');
+    });
+
+    it('has no description without a detail', () => {
+      assert.equal(rowFor(buildPickItems(oneGroup), lint.entry.id).description ?? '', '');
+    });
+
+    it('shows the task icon as a ThemeIcon', () => {
+      assert.equal(themeIconId(rowFor(buildPickItems(oneGroup), lint.entry.id).iconPath), 'checklist');
+    });
+
+    it('shows the icon without its color', () => {
+      const icon = rowFor(buildPickItems(oneGroup), build.entry.id).iconPath;
+      assert.ok(icon instanceof vscode.ThemeIcon);
+      assert.equal(icon.id, 'tools');
+      assert.equal(icon.color, undefined);
+    });
+
+    it('spins the icon of a running task', () => {
+      const running = { ...build, running: true };
+      const items = buildPickItems(view({ groups: [group(ALPHA, [], [running])] }));
+      assert.equal(themeIconId(rowFor(items, build.entry.id).iconPath), 'tools~spin');
+    });
+
+    it('shows a sync spinner for a running task without an icon', () => {
+      const running = item('x', { running: true });
+      const items = buildPickItems(view({ groups: [group(ALPHA, [], [running])] }));
+      assert.equal(themeIconId(rowFor(items, running.entry.id).iconPath), 'sync~spin');
+    });
+
+    it('has no icon for a task without one that is not running', () => {
+      const plain = item('x');
+      const items = buildPickItems(view({ groups: [group(ALPHA, [], [plain])] }));
+      assert.equal(rowFor(items, plain.entry.id).iconPath, undefined);
+    });
+
+    it('gives an unpinned row go to definition and pin buttons', () => {
+      const row = rowFor(buildPickItems(twoGroups), build.entry.id);
+      assert.deepEqual(
+        actionsOf(row),
+        ['goToDefinition', 'pin'],
+      );
+    });
+
+    it('gives a row pinned from the UI go to definition and unpin buttons', () => {
+      const row = rowFor(buildPickItems(twoGroups), lint.entry.id);
+      assert.deepEqual(
+        actionsOf(row),
+        ['goToDefinition', 'unpin'],
+      );
+    });
+
+    it('gives a comment-pinned row a button that reveals the comment instead of unpinning', () => {
+      const row = rowFor(buildPickItems(twoGroups), watch.entry.id);
+      assert.deepEqual(
+        actionsOf(row),
+        ['goToDefinition', 'revealPinComment'],
+      );
+    });
+
+    it('gives the comment-pin button a tooltip that differs from a plain unpin', () => {
+      const items = buildPickItems(twoGroups);
+      const reveal = buttonFor(rowFor(items, watch.entry.id), 'revealPinComment');
+      const unpin = buttonFor(rowFor(items, lint.entry.id), 'unpin');
+      assert.ok(reveal.tooltip, 'reveal tooltip');
+      assert.ok(unpin.tooltip, 'unpin tooltip');
+      assert.notEqual(reveal.tooltip, unpin.tooltip);
+    });
+
+    it('tells the user the comment-pin button opens the pin comment', () => {
+      const reveal = buttonFor(rowFor(buildPickItems(twoGroups), watch.entry.id), 'revealPinComment');
+      assert.equal(reveal.tooltip, 'Pinned by a comment in the task file: open it to unpin');
+    });
+
+    it('gives an item with pinned false a pin button even with a comment pin source', () => {
+      const stale = { ...watch, pinned: false };
+      const row = rowFor(buildPickItems(view({ groups: [group(ALPHA, [], [stale])] })), stale.entry.id);
+      assert.deepEqual(actionsOf(row), ['goToDefinition', 'pin']);
+    });
+
+    it('gives every row button a codicon and a tooltip', () => {
+      for (const row of taskRows(buildPickItems(twoGroups))) {
+        for (const button of buttonsOf(row)) {
+          assert.ok(button.iconPath instanceof vscode.ThemeIcon, `${row.task.entry.id} ${button.action}`);
+          assert.ok(button.tooltip, `${row.task.entry.id} ${button.action}`);
+        }
+      }
+    });
+
+    it('keeps the task item on its row', () => {
+      assert.equal(rowFor(buildPickItems(oneGroup), build.entry.id).task, build);
+    });
+
+    it('ends with a separator and the Run Task... row', () => {
+      const items = buildPickItems(twoGroups);
+      const last = items[items.length - 1];
+      const beforeLast = items[items.length - 2];
+      assert.equal(beforeLast?.type, 'separator');
+      assert.equal(last?.type, 'runTask');
+      assert.match(last?.label ?? '', /Run Task/);
+    });
+
+    it('always shows the Run Task... row while filtering', () => {
+      const items = buildPickItems(oneGroup);
+      assert.equal(items[items.length - 1]?.alwaysShow, true);
+    });
+
+    it('offers only the Run Task... row for an empty view', () => {
+      const items = buildPickItems(view());
+      assert.equal(taskRows(items).length, 0);
+      assert.equal(items[items.length - 1]?.type, 'runTask');
+      assert.equal(items.filter((i) => i.type === 'runTask').length, 1);
+    });
+
+    it('keeps tasks with the same label in different folders as separate rows', () => {
+      const alphaBuild = item('build', { name: 'Build' });
+      const betaBuild = item('build', { folder: BETA, name: 'Build' });
+      const items = buildPickItems(view({ groups: [group(ALPHA, [], [alphaBuild]), group(BETA, [], [betaBuild])] }));
+      assert.deepEqual(
+        taskRows(items).map((r) => r.task.entry.id),
+        [alphaBuild.entry.id, betaBuild.entry.id],
+      );
+    });
+  });
+
+  describe('TaskList', () => {
+    let fake = new FakeServices();
+    let list: TaskList | undefined;
+    let commandStub: ExecuteCommandStub | undefined;
+
+    function open(
+      initial: TaskView = twoGroups,
+      options: FakeServicesOptions = {},
+    ): { list: TaskList; quickPick: vscode.QuickPick<TaskPickItem> } {
+      fake = new FakeServices(initial, options);
+      list = new TaskList(fake);
+      list.show();
+      const quickPick = list.quickPick;
+      assert.ok(quickPick, 'the list should be open');
+      return { list, quickPick };
+    }
+
+    function activeTaskId(quickPick: vscode.QuickPick<TaskPickItem>): string | undefined {
+      const active = quickPick.activeItems[0];
+      return active?.type === 'task' ? active.task.entry.id : undefined;
+    }
+
+    afterEach(async () => {
+      commandStub?.restore();
+      commandStub = undefined;
+      list?.dispose();
+      list = undefined;
+      fake.dispose();
+      fake = new FakeServices();
+      await closeQuickOpen();
+    });
+
+    it('is closed before show', () => {
+      fake = new FakeServices(twoGroups);
+      list = new TaskList(fake);
+      assert.equal(list.quickPick, undefined);
+    });
+
+    it('opens with the items of the current view', () => {
+      const { quickPick } = open();
+      assert.deepEqual(
+        quickPick.items.map((i) => (i.type === 'task' ? i.task.entry.id : i.type)),
+        buildPickItems(twoGroups).map((i) => (i.type === 'task' ? i.task.entry.id : i.type)),
+      );
+    });
+
+    it('has a placeholder and matches on the description', () => {
+      const { quickPick } = open();
+      assert.ok(quickPick.placeholder, 'placeholder');
+      assert.equal(quickPick.matchOnDescription, true);
+    });
+
+    it('reuses the open QuickPick when shown again', () => {
+      const { list: opened, quickPick } = open();
+      opened.show();
+      assert.equal(opened.quickPick, quickPick);
+    });
+
+    it('runs the accepted task and closes', async () => {
+      const { list: opened, quickPick } = open();
+      await opened.accept(rowFor(quickPick.items, build.entry.id));
+      assert.deepEqual(fake.idsFor('run'), [build.entry.id]);
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+
+    it('runs VS Code Run Task for the Run Task... row and closes without running a task', async () => {
+      commandStub = stubExecuteCommand([VSCODE_RUN_TASK_COMMAND]);
+      const { list: opened, quickPick } = open();
+      const runTaskRow = quickPick.items.find((i) => i.type === 'runTask');
+      assert.ok(runTaskRow);
+      await opened.accept(runTaskRow);
+      assert.ok(commandStub.executed.includes(VSCODE_RUN_TASK_COMMAND), commandStub.executed.join(', '));
+      assert.equal(fake.idsFor('run').length, 0);
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+
+    it('does nothing when a separator is accepted', async () => {
+      commandStub = stubExecuteCommand([VSCODE_RUN_TASK_COMMAND]);
+      const { list: opened, quickPick } = open();
+      const separator = quickPick.items.find((i) => i.type === 'separator');
+      assert.ok(separator);
+      await opened.accept(separator);
+      assert.equal(fake.actionCalls.length, 0);
+      assert.ok(!commandStub.executed.includes(VSCODE_RUN_TASK_COMMAND));
+    });
+
+    it('runs the active row on Enter', async () => {
+      const { list: opened, quickPick } = open();
+      const firstId = listOrder(twoGroups)[0]?.entry.id;
+      await waitFor(() => activeTaskId(quickPick) === firstId, 'the first row should become active');
+      await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+      await waitFor(() => fake.idsFor('run').length === 1, 'a task should run');
+      assert.deepEqual(fake.idsFor('run'), [firstId]);
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+
+    /** Opens a list whose `run` rejects and accepts the first row with Enter. */
+    async function acceptFirstRowWithFailingRun(): Promise<TaskList> {
+      const { list: opened, quickPick } = open(twoGroups, { failing: ['run', 'goToDefinition'] });
+      const firstId = listOrder(twoGroups)[0]?.entry.id;
+      await waitFor(() => activeTaskId(quickPick) === firstId, 'the first row should become active');
+      await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+      await waitFor(() => fake.idsFor('run').length === 1, 'the task should be run');
+      return opened;
+    }
+
+    it('logs a failure to run the task picked with Enter', async () => {
+      await acceptFirstRowWithFailingRun();
+      await waitFor(() => fake.log.errors.includes('Task list action failed'), 'the failure should be logged');
+    });
+
+    it('passes the error of a failed run to the log', async () => {
+      await acceptFirstRowWithFailingRun();
+      await waitFor(() => fake.log.errors.length > 0, 'the failure should be logged');
+      assert.deepEqual(fake.log.errorCauses, [FAKE_FAILURE]);
+    });
+
+    it('logs a failed run once', async () => {
+      await acceptFirstRowWithFailingRun();
+      await waitFor(() => fake.log.errors.length > 0, 'the failure should be logged');
+      await delay(100);
+      assert.deepEqual(fake.log.errors, ['Task list action failed']);
+    });
+
+    it('closes the list even when running the task fails', async () => {
+      const opened = await acceptFirstRowWithFailingRun();
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+
+    it('leaves no unhandled rejection when running the task fails', async () => {
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', listener);
+      try {
+        await acceptFirstRowWithFailingRun();
+        await waitFor(() => fake.log.errors.length > 0, 'the failure should be logged');
+        await delay(100);
+        assert.ok(!unhandled.includes(FAKE_FAILURE), 'the failed run should not reject unhandled');
+      } finally {
+        process.off('unhandledRejection', listener);
+      }
+    });
+
+    it('logs nothing when running the task works', async () => {
+      const { quickPick } = open();
+      const firstId = listOrder(twoGroups)[0]?.entry.id;
+      await waitFor(() => activeTaskId(quickPick) === firstId, 'the first row should become active');
+      await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+      await waitFor(() => fake.idsFor('run').length === 1, 'a task should run');
+      await delay(100);
+      assert.deepEqual(fake.log.errors, []);
+    });
+
+    it('pins from the pin button and stays open', async () => {
+      const { list: opened, quickPick } = open();
+      const row = rowFor(quickPick.items, build.entry.id);
+      await opened.triggerButton(row, buttonFor(row, 'pin'));
+      assert.deepEqual(fake.idsFor('pin'), [build.entry.id]);
+      await delay(200);
+      assert.equal(opened.quickPick, quickPick);
+    });
+
+    it('unpins from the unpin button and stays open', async () => {
+      const { list: opened, quickPick } = open();
+      const row = rowFor(quickPick.items, lint.entry.id);
+      await opened.triggerButton(row, buttonFor(row, 'unpin'));
+      assert.deepEqual(fake.idsFor('unpin'), [lint.entry.id]);
+      await delay(200);
+      assert.equal(opened.quickPick, quickPick);
+    });
+
+    it('reveals the pin comment instead of unpinning a comment pin', async () => {
+      const { list: opened, quickPick } = open();
+      const row = rowFor(quickPick.items, watch.entry.id);
+      await opened.triggerButton(row, buttonFor(row, 'revealPinComment'));
+      assert.deepEqual(fake.idsFor('revealPinComment'), [watch.entry.id]);
+      assert.equal(fake.idsFor('unpin').length, 0);
+    });
+
+    it('goes to the definition from its button and closes', async () => {
+      const { list: opened, quickPick } = open();
+      const row = rowFor(quickPick.items, build.entry.id);
+      await opened.triggerButton(row, buttonFor(row, 'goToDefinition'));
+      assert.deepEqual(fake.idsFor('goToDefinition'), [build.entry.id]);
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+
+    it('does not run the task when a row button is pressed', async () => {
+      const { list: opened, quickPick } = open();
+      const row = rowFor(quickPick.items, build.entry.id);
+      await opened.triggerButton(row, buttonFor(row, 'pin'));
+      assert.equal(fake.idsFor('run').length, 0);
+    });
+
+    it('shows the new view when it changes while open', async () => {
+      const { quickPick } = open();
+      const pinnedBuild = pinnedItem('build', { name: 'Build', detail: 'Compiles it' });
+      const next = view({ groups: [group(ALPHA, [lint, pinnedBuild], []), group(BETA, [serve], [test])] });
+      fake.setView(next);
+      await waitFor(
+        () => quickPick.items.some((i) => i.type === 'task' && i.task.entry.id === build.entry.id && i.task.pinned),
+        'the list should show the new view',
+      );
+      assert.deepEqual(
+        taskRows(quickPick.items).map((r) => r.task.entry.id),
+        listOrder(next).map((i) => i.entry.id),
+      );
+      assert.deepEqual(
+        actionsOf(rowFor(quickPick.items, build.entry.id)),
+        ['goToDefinition', 'unpin'],
+      );
+    });
+
+    it('keeps the active row on the same task when the view changes', async () => {
+      const { quickPick } = open();
+      const order = listOrder(twoGroups).map((i) => i.entry.id);
+      await waitFor(() => activeTaskId(quickPick) === order[0], 'the first row should become active');
+      await vscode.commands.executeCommand('quickInput.next');
+      await waitFor(() => activeTaskId(quickPick) === order[1], 'the second row should become active');
+      const target = order[1];
+      const added = pinnedItem('aaa', { name: 'Added first' });
+      const next = view({
+        groups: [group(ALPHA, [added, lint, watch], [build]), group(BETA, [serve], [test])],
+      });
+      fake.setView(next);
+      await waitFor(
+        () => quickPick.items.some((i) => i.type === 'task' && i.task.entry.id === added.entry.id),
+        'the list should show the new view',
+      );
+      await waitFor(() => activeTaskId(quickPick) === target, `the active row should stay on ${target}`);
+    });
+
+    it('stops following the view once closed', async () => {
+      const { list: opened, quickPick: closed } = open();
+      const labelsBefore = closed.items.map((i) => i.label);
+      opened.hide();
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+      fake.setView(oneGroup);
+      await delay(50);
+      assert.equal(opened.quickPick, undefined);
+      assert.deepEqual(
+        closed.items.map((i) => i.label),
+        labelsBefore,
+      );
+    });
+
+    it('is closed after the user presses Escape', async () => {
+      const { list: opened } = open();
+      await closeQuickOpen();
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+
+    it('opens again after it was closed', async () => {
+      const { list: opened, quickPick } = open();
+      opened.hide();
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+      opened.show();
+      assert.ok(opened.quickPick);
+      assert.notEqual(opened.quickPick, quickPick);
+    });
+
+    it('closes when disposed', async () => {
+      const { list: opened } = open();
+      opened.dispose();
+      list = undefined;
+      await waitFor(() => opened.quickPick === undefined, 'the list should close');
+    });
+  });
+});
