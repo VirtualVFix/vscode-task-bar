@@ -167,6 +167,17 @@ describe('ui quick pick', () => {
       assert.notEqual(reveal.tooltip, unpin.tooltip);
     });
 
+    it('tells the user the comment-pin button opens the pin comment', () => {
+      const reveal = buttonFor(rowFor(buildPickItems(twoGroups), watch.entry.id), 'revealPinComment');
+      assert.equal(reveal.tooltip, 'Pinned by a comment in the task file: open it');
+    });
+
+    it('gives an item with pinned false a pin button even with a comment pin source', () => {
+      const stale = { ...watch, pinned: false };
+      const row = rowFor(buildPickItems(view({ groups: [group(ALPHA, [], [stale])] })), stale.entry.id);
+      assert.deepEqual(actionsOf(row), ['goToDefinition', 'pin']);
+    });
+
     it('gives every row button a codicon and a tooltip', () => {
       for (const row of taskRows(buildPickItems(twoGroups))) {
         for (const button of buttonsOf(row)) {
@@ -385,11 +396,17 @@ describe('ui quick pick', () => {
     });
 
     it('stops following the view once closed', async () => {
-      const { list: opened } = open();
+      const { list: opened, quickPick: closed } = open();
+      const labelsBefore = closed.items.map((i) => i.label);
       opened.hide();
       await waitFor(() => opened.quickPick === undefined, 'the list should close');
       fake.setView(oneGroup);
+      await delay(50);
       assert.equal(opened.quickPick, undefined);
+      assert.deepEqual(
+        closed.items.map((i) => i.label),
+        labelsBefore,
+      );
     });
 
     it('is closed after the user presses Escape', async () => {

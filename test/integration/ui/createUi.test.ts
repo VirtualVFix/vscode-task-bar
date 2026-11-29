@@ -5,7 +5,7 @@ import { createUi, type TaskBarUi } from '../../../src/ui/index';
 import { buildHoverMarkdown } from '../../../src/ui/hover';
 import { ALPHA, group, item, pinnedItem, view } from './builders';
 import { FakeServices } from './fakeServices';
-import { closeQuickOpen, trackDispose } from './helpers';
+import { closeQuickOpen, delay, trackDispose, waitFor } from './helpers';
 
 const lint = pinnedItem('lint', { name: 'Lint' });
 const build = item('build', { name: 'Build' });
@@ -87,6 +87,49 @@ describe('ui createUi', () => {
     const created = create();
     created.dispose();
     ui = undefined;
-    assert.doesNotThrow(() => fake.setView(view({ groups: first.groups, buttons: [lint, build] })));
+    assert.doesNotThrow(() => fake.setView(view({ groups: first.groups, buttons: [lint, build], settings: { openOn: 'click' } })));
+    assert.equal(created.statusBar.buttons.length, 0);
+    assert.equal(created.statusBar.mainItem, undefined);
+  });
+
+  describe('when the services become ready later', () => {
+    function createDeferred(): TaskBarUi {
+      fake = new FakeServices(view(), { deferReady: true });
+      ui = createUi(fake, { idPrefix: 'test' });
+      return ui;
+    }
+
+    it('renders the view again once ready resolves, without a change event', async () => {
+      const created = createDeferred();
+      assert.equal(created.statusBar.buttons.length, 0);
+      fake.setViewSilently(first);
+      fake.resolveReady();
+      await waitFor(
+        () => created.statusBar.buttons.map((b) => b.taskId).join() === lint.entry.id,
+        'the buttons of the ready view should show',
+      );
+    });
+
+    it('picks up the main item mode of the ready view', async () => {
+      const created = createDeferred();
+      fake.setViewSilently(view({ groups: first.groups, buttons: first.buttons, settings: { openOn: 'hover' } }));
+      fake.resolveReady();
+      await waitFor(
+        () => created.statusBar.mainItem?.tooltip instanceof vscode.MarkdownString,
+        'the main item should switch to the hover tooltip',
+      );
+    });
+
+    it('does not render after it was disposed', async () => {
+      const created = createDeferred();
+      created.dispose();
+      ui = undefined;
+      fake.setViewSilently(first);
+      fake.resolveReady();
+      await fake.ready;
+      await delay(20);
+      assert.equal(created.statusBar.buttons.length, 0);
+      assert.equal(created.statusBar.mainItem, undefined);
+    });
   });
 });

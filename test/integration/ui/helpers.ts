@@ -110,22 +110,38 @@ export interface CommandLink {
   /** The link target as written. */
   readonly target: string;
   readonly command: string;
-  /** The decoded JSON arguments, `[]` without a query. */
+  /** The decoded JSON arguments, `[]` without a query, `undefined` when the query doesn't decode. */
   readonly args: unknown;
+  /** The link title, the quoted text after the target, if any. */
+  readonly title: string | undefined;
+}
+
+/**
+ * Decodes a `command:` link target the way VS Code's command opener does:
+ * `JSON.parse(decodeURIComponent(Uri.parse(target).query))`. `Uri.parse` decodes once,
+ * then the opener decodes again, so the arguments have to be encoded twice.
+ */
+export function decodeCommandTarget(target: string): { command: string; args: unknown } {
+  const uri = vscode.Uri.parse(target);
+  if (uri.query === '') {
+    return { command: uri.path, args: [] };
+  }
+  try {
+    const args: unknown = JSON.parse(decodeURIComponent(uri.query));
+    return { command: uri.path, args };
+  } catch {
+    return { command: uri.path, args: undefined };
+  }
 }
 
 /** Every `[text](command:...)` link in the Markdown source, in order. Escaped brackets don't count. */
 export function commandLinks(markdown: string): CommandLink[] {
   const links: CommandLink[] = [];
-  const pattern = /\]\((command:[^\s)]*)(?:\s+"[^"]*")?\)/g;
+  const pattern = /\]\((command:[^\s)]*)(?:\s+"([^"]*)")?\)/g;
   for (const match of markdown.matchAll(pattern)) {
     const target = match[1] ?? '';
-    const rest = target.slice('command:'.length);
-    const queryAt = rest.indexOf('?');
-    const command = queryAt < 0 ? rest : rest.slice(0, queryAt);
-    const query = queryAt < 0 ? '' : rest.slice(queryAt + 1);
-    const args: unknown = query === '' ? [] : JSON.parse(decodeURIComponent(query));
-    links.push({ target, command, args });
+    const { command, args } = decodeCommandTarget(target);
+    links.push({ target, command, args, title: match[2] });
   }
   return links;
 }
@@ -148,7 +164,18 @@ export function unescapedSpecials(escaped: string): string[] {
   return MARKDOWN_SPECIALS.filter((c) => bare.includes(c));
 }
 
-const NAMED_ENTITIES: Readonly<Record<string, string>> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  lt: '<',
+  gt: '>',
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  dollar: '$',
+  colon: ':',
+  period: '.',
+  commat: '@',
+  sol: '/',
+};
 
 /** Reverses backslash escapes and HTML entities, to check that escaping lost nothing. */
 export function unescapeMarkdown(escaped: string): string {
@@ -165,4 +192,37 @@ export function unescapeMarkdown(escaped: string): string {
     }
     return NAMED_ENTITIES[body] ?? token;
   });
+}
+
+/** Stands for one escaped character in `bareMarkdown`. */
+export const ESCAPED_MARK = '\u0000';
+
+/**
+ * The Markdown with every backslash escape and HTML entity replaced by `ESCAPED_MARK`,
+ * so a check can see which characters Markdown would still read as syntax.
+ */
+export function bareMarkdown(escaped: string): string {
+  return escaped.replace(ESCAPE_TOKEN, ESCAPED_MARK);
+}
+
+/**
+ * Sequences that could still autolink: a bare `://`, `www.` or `@`.
+ * Only characters left unescaped count, so either escape style passes.
+ */
+export function autolinkStarts(escaped: string): string[] {
+  const bare = bareMarkdown(escaped);
+  return ['://', 'www.', '@'].filter((sequence) => bare.toLowerCase().includes(sequence));
+}
+
+/**
+ * The ids of every `$(` icon VS Code could render from the Markdown, as written after the `(`.
+ * A literal `$` counts even when backslash-escaped or followed by `\(`: Markdown drops the
+ * backslashes before VS Code looks for icons. Only an entity-encoded `$` is safe.
+ */
+export function renderableIconIds(markdown: string): string[] {
+  const ids: string[] = [];
+  for (const match of markdown.matchAll(/\$\\?\(((?:\\.|[^)\\])*)\\?\)/g)) {
+    ids.push((match[1] ?? '').replace(/\\(.)/g, '$1'));
+  }
+  return ids;
 }

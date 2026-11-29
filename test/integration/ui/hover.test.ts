@@ -3,7 +3,10 @@ import { COMMANDS, VSCODE_RUN_TASK_COMMAND } from '../../../src/constants';
 import { buildHoverMarkdown } from '../../../src/ui/hover';
 import { escapeMarkdown } from '../../../src/ui/text';
 import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view } from './builders';
-import { commandLinks, linksTo } from './helpers';
+import { autolinkStarts, commandLinks, linksTo, renderableIconIds, unescapeMarkdown } from './helpers';
+
+/** The one tooltip of a comment pin, in the hover and in the list. */
+const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it';
 
 const OUR_LINK_COMMANDS = [COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem];
 
@@ -93,6 +96,28 @@ describe('ui hover', () => {
       assert.equal(linksTo(md, COMMANDS.pinItem, commentPinned.entry.id).length, 0);
     });
 
+    it('titles the comment-pin link like the list button', () => {
+      const commentPinned = pinnedItem('watch', { pinSource: 'comment', name: 'Watch' });
+      const md = buildHoverMarkdown(view({ groups: [group(ALPHA, [commentPinned])] })).value;
+      const [link] = linksTo(md, COMMANDS.unpinItem, commentPinned.entry.id);
+      assert.ok(link, md);
+      assert.equal(link.title, COMMENT_PIN_TOOLTIP);
+    });
+
+    it('titles a UI pin link Unpin, not with the comment-pin text', () => {
+      const md = buildHoverMarkdown(twoGroups).value;
+      const [link] = linksTo(md, COMMANDS.unpinItem, 'file:///work/alpha|lint');
+      assert.ok(link, md);
+      assert.notEqual(link.title, COMMENT_PIN_TOOLTIP);
+    });
+
+    it('treats an item with pinned false as unpinned even with a comment pin source', () => {
+      const stale = { ...pinnedItem('watch', { pinSource: 'comment', name: 'Watch' }), pinned: false };
+      const md = buildHoverMarkdown(view({ groups: [group(ALPHA, [], [stale])] })).value;
+      assert.equal(linksTo(md, COMMANDS.pinItem, stale.entry.id).length, 1, md);
+      assert.equal(linksTo(md, COMMANDS.unpinItem, stale.entry.id).length, 0, md);
+    });
+
     it('shows the task names and details', () => {
       const md = buildHoverMarkdown(twoGroups).value;
       for (const text of ['Lint', 'Build', 'Test', 'Serve', 'Compiles it']) {
@@ -160,11 +185,51 @@ describe('ui hover', () => {
       assert.equal(linksTo(md, COMMANDS.pinItem, row.entry.id).length, 1);
     });
 
+    /** Every link of the row's own, decoded like VS Code's command opener, carries exactly its id. */
+    function assertRowLinksCarry(rowId: string, md: string): void {
+      const links = commandLinks(md);
+      assert.ok(links.length >= 3, `expected run, definition and pin links in ${md}`);
+      for (const link of links) {
+        assert.deepEqual(link.args, [rowId], link.target);
+      }
+    }
+
     it('round-trips unicode and quotes in ids', () => {
       const odd = folder('проект', 'file:///work/%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82');
       const row = item('сборка "🚀" | x', { folder: odd });
       const md = buildHoverMarkdown(view({ groups: [group(odd, [], [row])] })).value;
+      assertRowLinksCarry(row.entry.id, md);
       assert.equal(linksTo(md, COMMANDS.runTask, row.entry.id).length >= 1, true, md);
+    });
+
+    it('keeps %20 in a folder key, so the decoded id is exact', () => {
+      const spaced = folder('my project', 'file:///Users/me/my%20project');
+      const row = item('build', { folder: spaced });
+      const md = buildHoverMarkdown(view({ groups: [group(spaced, [], [row])] })).value;
+      assert.equal(row.entry.id, 'file:///Users/me/my%20project|build');
+      assertRowLinksCarry(row.entry.id, md);
+    });
+
+    it('keeps %3A in a folder key, so the decoded id is exact', () => {
+      const drive = folder('work', 'file:///c%3A/work');
+      const row = item('build', { folder: drive });
+      const md = buildHoverMarkdown(view({ groups: [group(drive, [], [row])] })).value;
+      assert.equal(row.entry.id, 'file:///c%3A/work|build');
+      assertRowLinksCarry(row.entry.id, md);
+    });
+
+    it('keeps a literal %25 and a stray % in an id exact', () => {
+      const percent = folder('100%', 'file:///work/100%25');
+      const row = item('a%b', { folder: percent });
+      const md = buildHoverMarkdown(view({ groups: [group(percent, [], [row])] })).value;
+      assertRowLinksCarry(row.entry.id, md);
+    });
+
+    it('gives the pin link of a pinned row the exact id too', () => {
+      const spaced = folder('my project', 'file:///Users/me/my%20project');
+      const row = pinnedItem('build', { folder: spaced });
+      const md = buildHoverMarkdown(view({ groups: [group(spaced, [row])] })).value;
+      assert.equal(linksTo(md, COMMANDS.unpinItem, row.entry.id).length, 1, md);
     });
   });
 
@@ -245,6 +310,64 @@ describe('ui hover', () => {
     it('escapes icon-like junk in a name', () => {
       const md = hoverFor('$(not an icon) Deploy');
       assert.ok(!md.includes('$(not an icon)'), md);
+      assert.ok(!renderableIconIds(md).includes('not an icon'), md);
     });
+
+    it('escapes an icon with an unknown modifier in a name', () => {
+      const md = hoverFor('$(x~foo) Deploy');
+      assert.ok(!renderableIconIds(md).includes('x~foo'), md);
+      assert.ok(unescapeMarkdown(md).includes('$(x~foo) Deploy'), md);
+    });
+
+    it('keeps a valid spinning icon in a name', () => {
+      assert.ok(renderableIconIds(hoverFor('$(sync~spin) Deploy')).includes('sync~spin'));
+    });
+
+    it('keeps a valid icon and escapes junk next to it in a name', () => {
+      const ids = renderableIconIds(hoverFor('$(rocket) $(x~foo) Deploy'));
+      assert.ok(ids.includes('rocket'), ids.join());
+      assert.ok(!ids.includes('x~foo'), ids.join());
+    });
+
+    for (const icon of ['$(rocket)', '$(x~foo)', '$(sync~spin)']) {
+      it(`does not render ${icon} in a detail as an icon`, () => {
+        const md = hoverFor('Build', `ship ${icon} now`);
+        assert.ok(!md.includes(icon), md);
+        assert.ok(!renderableIconIds(md).includes(icon.slice(2, -1)), md);
+        assert.ok(unescapeMarkdown(md).includes(`ship ${icon} now`), md);
+      });
+
+      it(`does not render ${icon} in a folder name as an icon`, () => {
+        const md = hoverFor('Build', undefined, `${icon} Zeta`);
+        assert.ok(!md.includes(icon), md);
+        assert.ok(!renderableIconIds(md).includes(icon.slice(2, -1)), md);
+        assert.ok(unescapeMarkdown(md).includes(`${icon} Zeta`), md);
+      });
+    }
+
+    it('entity-encodes the dollar sign of icon syntax in a detail', () => {
+      const md = hoverFor('Build', '$(rocket)');
+      assert.match(md, /&(?:#36|#x24|dollar);/i, md);
+    });
+
+    for (const link of ['https://evil.example', 'www.evil.example', 'a@b.example']) {
+      it(`does not autolink ${link} in a detail`, () => {
+        const md = hoverFor('Build', `see ${link} now`);
+        assert.deepEqual(autolinkStarts(md), [], md);
+        assert.ok(unescapeMarkdown(md).includes(`see ${link} now`), md);
+      });
+
+      it(`does not autolink ${link} in a folder name`, () => {
+        const md = hoverFor('Build', undefined, link);
+        assert.deepEqual(autolinkStarts(md), [], md);
+        assert.ok(unescapeMarkdown(md).includes(link), md);
+      });
+
+      it(`does not autolink ${link} in a name`, () => {
+        const md = hoverFor(`$(globe) ${link}`);
+        assert.deepEqual(autolinkStarts(md), [], md);
+        assert.ok(renderableIconIds(md).includes('globe'), md);
+      });
+    }
   });
 });

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { VSCODE_RUN_TASK_COMMAND } from '../constants';
 import type { TaskBarServices } from '../contracts';
 import type { TaskItem, TaskView } from '../model';
-import { groupItems, rowIconId } from './text';
+import { COMMENT_PIN_TOOLTIP, groupItems, pinAction, rowIconId } from './text';
 
 /** What a row button does. */
 export type RowAction = 'goToDefinition' | 'pin' | 'unpin' | 'revealPinComment';
@@ -36,13 +36,15 @@ function rowButton(action: RowAction, icon: string, tooltip: string): RowButton 
 /** The row buttons: go to definition, then the pin toggle. */
 function buttonsFor(task: TaskItem): RowButton[] {
   const definition = rowButton('goToDefinition', 'go-to-file', 'Go to Definition');
-  if (!task.pinned) {
-    return [definition, rowButton('pin', 'pin', 'Pin')];
+  switch (pinAction(task)) {
+    case 'pin':
+      return [definition, rowButton('pin', 'pin', 'Pin')];
+    // A comment pin lives in the file, so the only thing to do is to open it.
+    case 'revealPinComment':
+      return [definition, rowButton('revealPinComment', 'pinned', COMMENT_PIN_TOOLTIP)];
+    case 'unpin':
+      return [definition, rowButton('unpin', 'pinned', 'Unpin')];
   }
-  // A comment pin lives in the file, so the only thing to do is to open it.
-  return task.pinSource === 'comment'
-    ? [definition, rowButton('revealPinComment', 'pinned', 'Pinned by a comment in the task file: open it')]
-    : [definition, rowButton('unpin', 'pinned', 'Unpin')];
 }
 
 function taskRow(task: TaskItem): TaskPickItem {
@@ -89,6 +91,10 @@ export class TaskList implements vscode.Disposable {
 
   constructor(private readonly services: TaskBarServices) {}
 
+  private readonly logFailure = (error: unknown): void => {
+    this.services.log.error('Task list action failed', error);
+  };
+
   /** The open QuickPick, undefined when the list is closed. */
   get quickPick(): vscode.QuickPick<TaskPickItem> | undefined {
     return this.open?.quickPick;
@@ -108,10 +114,12 @@ export class TaskList implements vscode.Disposable {
       quickPick.onDidAccept(() => {
         const picked = quickPick.selectedItems[0] ?? quickPick.activeItems[0];
         if (picked) {
-          void this.accept(picked);
+          this.accept(picked).catch(this.logFailure);
         }
       }),
-      quickPick.onDidTriggerItemButton((event) => void this.triggerButton(event.item, event.button)),
+      quickPick.onDidTriggerItemButton((event) => {
+        this.triggerButton(event.item, event.button).catch(this.logFailure);
+      }),
       quickPick.onDidHide(() => this.close()),
       // Followed only while open: the subscription goes away with the list.
       this.services.onDidChangeView((view) => this.render(quickPick, view)),

@@ -1,17 +1,19 @@
 // text.ts is pure, but section A owns test/unit, so its tests live with the rest of the UI.
 import * as assert from 'node:assert/strict';
+import * as vscode from 'vscode';
 import { COMMANDS } from '../../../src/constants';
 import {
   buttonText,
   commandUri,
   escapeMarkdown,
   iconText,
+  pinAction,
   rowIconId,
   stripIcons,
   summaryText,
 } from '../../../src/ui/text';
 import { ALPHA, BETA, group, item, pinnedItem, view } from './builders';
-import { MARKDOWN_SPECIALS, unescapedSpecials, unescapeMarkdown } from './helpers';
+import { autolinkStarts, MARKDOWN_SPECIALS, renderableIconIds, unescapedSpecials, unescapeMarkdown } from './helpers';
 
 describe('ui text', () => {
   describe('iconText', () => {
@@ -157,7 +159,7 @@ describe('ui text', () => {
 
     it('escapes icon syntax unless asked to keep icons', () => {
       const escaped = escapeMarkdown('$(rocket) Deploy');
-      assert.ok(!escaped.includes('$('), escaped);
+      assert.deepEqual(renderableIconIds(escaped), [], escaped);
       assert.equal(unescapeMarkdown(escaped), '$(rocket) Deploy');
     });
 
@@ -175,12 +177,38 @@ describe('ui text', () => {
       assert.ok(escaped.includes('$(github2)'), escaped);
     });
 
-    for (const junk of ['$(not an icon)', '$(', '$(x](command:evil)', '$(UPPER_case)', '$()']) {
+    for (const junk of ['$(not an icon)', '$(', '$(x](command:evil)', '$(UPPER_case)', '$()', '$(x~foo)', '$(sync~spin~spin)']) {
       it(`escapes the icon-like junk ${JSON.stringify(junk)} even when keeping icons`, () => {
         const escaped = escapeMarkdown(junk, true);
-        assert.ok(!escaped.includes('$('), escaped);
+        assert.deepEqual(renderableIconIds(escaped), [], escaped);
         assert.ok(!escaped.includes(']('), escaped);
         assert.equal(unescapeMarkdown(escaped), junk);
+      });
+    }
+
+    it('keeps only the valid icon when junk follows it', () => {
+      const escaped = escapeMarkdown('$(rocket) $(x~foo)', true);
+      assert.deepEqual(renderableIconIds(escaped), ['rocket'], escaped);
+      assert.equal(unescapeMarkdown(escaped), '$(rocket) $(x~foo)');
+    });
+
+    it('escapes a lone dollar sign so it cannot start an icon', () => {
+      const escaped = escapeMarkdown('costs $5 (approx)');
+      assert.deepEqual(renderableIconIds(escaped), [], escaped);
+      assert.equal(unescapeMarkdown(escaped), 'costs $5 (approx)');
+    });
+
+    for (const text of ['https://evil.example', 'www.evil.example', 'a@b.example', 'see HTTP://EVIL.example/x?y=1']) {
+      it(`keeps ${JSON.stringify(text)} from autolinking`, () => {
+        const escaped = escapeMarkdown(text);
+        assert.deepEqual(autolinkStarts(escaped), [], escaped);
+        assert.equal(unescapeMarkdown(escaped), text);
+      });
+
+      it(`keeps ${JSON.stringify(text)} from autolinking when keeping icons`, () => {
+        const escaped = escapeMarkdown(`$(globe) ${text}`, true);
+        assert.deepEqual(autolinkStarts(escaped), [], escaped);
+        assert.equal(unescapeMarkdown(escaped), `$(globe) ${text}`);
       });
     }
 
@@ -193,12 +221,14 @@ describe('ui text', () => {
   });
 
   describe('commandUri', () => {
+    /** Decodes like VS Code's command opener: `Uri.parse` decodes the query once, then `decodeURIComponent` again. */
     function decode(uri: string): { command: string; args: unknown } {
-      const queryAt = uri.indexOf('?');
-      assert.ok(queryAt > 0, `expected a query in ${uri}`);
+      const parsed = vscode.Uri.parse(uri);
+      assert.equal(parsed.scheme, 'command', uri);
+      assert.ok(parsed.query !== '', `expected a query in ${uri}`);
       return {
-        command: uri.slice(0, queryAt),
-        args: JSON.parse(decodeURIComponent(uri.slice(queryAt + 1))),
+        command: `command:${parsed.path}`,
+        args: JSON.parse(decodeURIComponent(parsed.query)),
       };
     }
 
@@ -226,6 +256,12 @@ describe('ui text', () => {
       assert.deepEqual(decode(commandUri(COMMANDS.goToDefinition, [id])).args, [id]);
     });
 
+    for (const id of ['file:///Users/me/my%20project|build', 'file:///c%3A/work|build', 'file:///work/100%25|a%b']) {
+      it(`round-trips the percent-encoded id ${JSON.stringify(id)} exactly`, () => {
+        assert.deepEqual(decode(commandUri(COMMANDS.runTask, [id])).args, [id]);
+      });
+    }
+
     it('round-trips several arguments of different types', () => {
       assert.deepEqual(decode(commandUri(COMMANDS.runTask, ['a', 2, true])).args, ['a', 2, true]);
     });
@@ -250,6 +286,30 @@ describe('ui text', () => {
 
     it('says there are no tasks for an empty view', () => {
       assert.match(summaryText(view()), /no tasks/i);
+    });
+  });
+
+  describe('pinAction', () => {
+    it('pins an unpinned task', () => {
+      assert.equal(pinAction(item('build')), 'pin');
+    });
+
+    it('unpins a task pinned from the UI', () => {
+      assert.equal(pinAction(pinnedItem('build')), 'unpin');
+    });
+
+    it('reveals the comment of a task pinned by a comment', () => {
+      assert.equal(pinAction(pinnedItem('build', { pinSource: 'comment' })), 'revealPinComment');
+    });
+
+    it('pins a task that is not pinned even if its pin source says comment', () => {
+      const stale = { ...pinnedItem('build', { pinSource: 'comment' }), pinned: false };
+      assert.equal(pinAction(stale), 'pin');
+    });
+
+    it('pins a task that is not pinned even if its pin source says state', () => {
+      const stale = { ...pinnedItem('build'), pinned: false };
+      assert.equal(pinAction(stale), 'pin');
     });
   });
 });

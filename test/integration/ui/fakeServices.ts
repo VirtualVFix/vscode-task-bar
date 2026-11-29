@@ -38,20 +38,38 @@ export class RecordingLogger implements Logger {
   }
 }
 
+/** Options for `FakeServices`. */
+export interface FakeServicesOptions {
+  /** Keep `ready` pending until the test calls `resolveReady`. */
+  deferReady?: boolean;
+}
+
 /**
  * Services with a view the test sets. Actions only record the call: pin and
  * unpin don't change the view, tests do that with `setView`.
  */
 export class FakeServices implements TaskBarServices {
   readonly log = new RecordingLogger();
-  readonly ready = Promise.resolve();
+  /** Resolved from the start, unless `deferReady` asked to wait for `resolveReady`. */
+  readonly ready: Promise<void>;
   readonly calls: ServiceCall[] = [];
   private current: TaskView;
   private readonly emitter = new vscode.EventEmitter<TaskView>();
+  private markReady: () => void = () => undefined;
   readonly onDidChangeView = this.emitter.event;
 
-  constructor(initial: TaskView = emptyView()) {
+  constructor(initial: TaskView = emptyView(), options: FakeServicesOptions = {}) {
     this.current = initial;
+    this.ready = options.deferReady
+      ? new Promise<void>((resolve) => {
+          this.markReady = resolve;
+        })
+      : Promise.resolve();
+  }
+
+  /** Resolves a deferred `ready`. Does nothing when `ready` was not deferred. */
+  resolveReady(): void {
+    this.markReady();
   }
 
   get view(): TaskView {
@@ -62,6 +80,11 @@ export class FakeServices implements TaskBarServices {
   setView(next: TaskView): void {
     this.current = next;
     this.emitter.fire(next);
+  }
+
+  /** Replaces the view without firing `onDidChangeView`, like a first scan that ends before anyone listens. */
+  setViewSilently(next: TaskView): void {
+    this.current = next;
   }
 
   /** Entries passed to one method, in call order. */

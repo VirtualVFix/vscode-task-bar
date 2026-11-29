@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { COMMANDS } from '../constants';
 import type { TaskGroup, TaskItem, TaskView } from '../model';
-import { commandUri, escapeMarkdown, groupItems, withIconText } from './text';
+import { COMMENT_PIN_TOOLTIP, commandUri, escapeMarkdown, groupItems, pinAction, withIconText } from './text';
 
 /** Only our own commands may run from the hover. VS Code's Run Task stays out, the QuickPick has that row. */
 const ENABLED_COMMANDS = [COMMANDS.runTask, COMMANDS.goToDefinition, COMMANDS.pinItem, COMMANDS.unpinItem];
@@ -14,10 +14,14 @@ function iconLink(icon: string, title: string, command: string, id: string): str
 /** The pin toggle of a row. `unpinItem` on a comment pin opens the comment, so only the title differs. */
 function pinLink(item: TaskItem): string {
   const id = item.entry.id;
-  if (item.pinSource === 'comment') {
-    return iconLink('pinned', 'Pinned by a comment: open it', COMMANDS.unpinItem, id);
+  switch (pinAction(item)) {
+    case 'pin':
+      return iconLink('pin', 'Pin', COMMANDS.pinItem, id);
+    case 'revealPinComment':
+      return iconLink('pinned', COMMENT_PIN_TOOLTIP, COMMANDS.unpinItem, id);
+    case 'unpin':
+      return iconLink('pinned', 'Unpin', COMMANDS.unpinItem, id);
   }
-  return item.pinned ? iconLink('pinned', 'Unpin', COMMANDS.unpinItem, id) : iconLink('pin', 'Pin', COMMANDS.pinItem, id);
 }
 
 /** One task: icon, the name as a run link, the detail, then the go to definition and pin links. */

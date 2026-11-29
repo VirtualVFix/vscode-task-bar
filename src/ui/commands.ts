@@ -3,7 +3,7 @@ import { COMMANDS } from '../constants';
 import type { TaskBarServices } from '../contracts';
 import type { TaskEntry, TaskItem, TaskView } from '../model';
 import { rowIconPath, type TaskList } from './quickPick';
-import { allItems } from './text';
+import { allItems, pinAction } from './text';
 
 /** A command handler, as passed to `registerCommand`. */
 export type CommandHandler = (...args: unknown[]) => Promise<void>;
@@ -40,7 +40,7 @@ function describeArg(arg: unknown): string {
 /** True when a comment in the task file pins the task, so unpinning means editing the file. */
 function isCommentPin(view: TaskView, entry: TaskEntry): boolean {
   const item = allItems(view).find((i) => i.entry.id === entry.id);
-  return item ? item.pinSource === 'comment' : entry.pinComment !== undefined;
+  return item ? pinAction(item) === 'revealPinComment' : entry.pinComment !== undefined;
 }
 
 /** Unpins a task, or opens the comment that pins it when the pin lives in the task file. */

@@ -7,10 +7,17 @@ const ICON_SYNTAX = /\$\([a-z0-9-]+(?:~spin)?\)/g;
 /** Any `$(...)` icon VS Code would render, including other modifiers. Used to strip names. */
 const ANY_ICON_SYNTAX = /\$\([a-z0-9-]+(?:~[a-z0-9-]+)?\)\s*/g;
 
-/** Characters Markdown gives a meaning to, escaped with a backslash. */
-const BACKSLASH_ESCAPED = /[\\*_[\]()`#|]/g;
+/**
+ * Characters written as HTML entities. `$` is here because VS Code swaps `$(icon)` for an icon after rendering Markdown,
+ * so a backslash before the parenthesis would not stop it.
+ */
+const HTML_ENTITIES: Readonly<Record<string, string>> = { '<': '&lt;', '>': '&gt;', '&': '&amp;', $: '&#36;' };
 
-const HTML_ENTITIES: Readonly<Record<string, string>> = { '<': '&lt;', '>': '&gt;', '&': '&amp;' };
+/** Every ASCII punctuation character. CommonMark allows a backslash before each of them. */
+const PUNCTUATION = /[!-/:-@[-`{-~]/g;
+
+/** The tooltip of a pin that a comment in the task file makes. The only way to change it is to open the file. */
+export const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it';
 
 /** The codicon id of a task: its icon, spinning while it runs. A running task without an icon gets `sync~spin`. */
 export function rowIconId(item: TaskItem): string | undefined {
@@ -52,11 +59,12 @@ export function stripIcons(text: string): string {
   return text.replace(ANY_ICON_SYNTAX, '');
 }
 
-/** Escapes Markdown and HTML specials in text that has no icons to keep. */
+/**
+ * Escapes Markdown and HTML specials in text that has no icons to keep.
+ * Escaping all punctuation also stops bare URLs and emails from turning into links.
+ */
 function escapePlain(text: string): string {
-  return text
-    .replace(BACKSLASH_ESCAPED, (c) => `\\${c}`)
-    .replace(/[<>&]/g, (c) => HTML_ENTITIES[c] ?? c);
+  return text.replace(PUNCTUATION, (c) => HTML_ENTITIES[c] ?? `\\${c}`);
 }
 
 /**
@@ -85,14 +93,24 @@ function percentEncode(char: string): string {
 
 /**
  * A `command:` URI with JSON-encoded arguments that is safe inside a Markdown link.
- * Parentheses are encoded too: file URIs contain them and they would end the link early.
+ * The arguments are encoded twice: VS Code's command opener parses the link as a URI, which decodes the query once,
+ * and then runs `decodeURIComponent` on the query. One layer would break on a `%` in a path.
+ * The outer layer also encodes `!'()*`, which `encodeURIComponent` leaves alone: parentheses would end the link early.
  */
 export function commandUri(command: string, args: readonly unknown[]): string {
   if (args.length === 0) {
     return `command:${command}`;
   }
-  const query = encodeURIComponent(JSON.stringify(args)).replace(/[!'()*]/g, percentEncode);
+  const query = encodeURIComponent(encodeURIComponent(JSON.stringify(args))).replace(/[!'()*]/g, percentEncode);
   return `command:${command}?${query}`;
+}
+
+/** What the pin button of a row does: pin, unpin, or open the comment that pins the task. */
+export function pinAction(item: TaskItem): 'pin' | 'unpin' | 'revealPinComment' {
+  if (!item.pinned) {
+    return 'pin';
+  }
+  return item.pinSource === 'comment' ? 'revealPinComment' : 'unpin';
 }
 
 /** Short tooltip of the main item in `click` mode, for example "5 tasks, 1 running". */
