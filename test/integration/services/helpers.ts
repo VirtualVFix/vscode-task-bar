@@ -1,0 +1,595 @@
+// Shared helpers for the services integration tests: fakes for section A's core functions,
+// a Map-backed Memento, stubs for the window API, and guards that restore files and settings.
+import { promises as fs } from 'node:fs';
+import * as path from 'node:path';
+import { findNodeAtLocation, getNodeValue, parseTree, type Node } from 'jsonc-parser';
+import * as vscode from 'vscode';
+import type { CoreFunctions, TaskBarServices } from '../../../src/contracts';
+import { createServices } from '../../../src/integration';
+import {
+  emptyView,
+  taskId,
+  type ParseResult,
+  type ParseWarning,
+  type PinComment,
+  type Position,
+  type TaskEntry,
+  type TaskFileSource,
+  type TaskView,
+  type ViewInput,
+} from '../../../src/model';
+
+/** How long a test waits for the first view. Short, so a failing run stays quick. */
+export const LOAD_TIMEOUT_MS = 2000;
+
+/** How long a test waits for a file watcher or a setting change to reach a new view. */
+export const CHANGE_TIMEOUT_MS = 5000;
+
+/** Resolves after `ms` milliseconds. */
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Polls `probe` every 25 ms until it returns a truthy value, which it resolves with. */
+export async function waitFor<T>(probe: () => T | undefined | null | false, timeoutMs: number, message: string): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = probe();
+    if (value) {
+      return value;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out after ${timeoutMs} ms: ${message}`);
+    }
+    await sleep(25);
+  }
+}
+
+/** A `vscode.Memento` backed by a Map. Values are copied through JSON like the real one. */
+export class MemoryMemento implements vscode.Memento {
+  private readonly values = new Map<string, string>();
+
+  keys(): readonly string[] {
+    return [...this.values.keys()];
+  }
+
+  get<T>(key: string): T | undefined;
+  get<T>(key: string, defaultValue: T): T;
+  get<T>(key: string, defaultValue?: T): T | undefined {
+    const stored = this.values.get(key);
+    return stored === undefined ? defaultValue : (JSON.parse(stored) as T);
+  }
+
+  update(key: string, value: unknown): Thenable<void> {
+    if (value === undefined) {
+      this.values.delete(key);
+    } else {
+      this.values.set(key, JSON.stringify(value));
+    }
+    return Promise.resolve();
+  }
+}
+
+/** The part of the extension context the services use. */
+export type ServicesContext = Pick<vscode.ExtensionContext, 'workspaceState' | 'subscriptions'>;
+
+/** A small context for `createServices`: the given memento and an empty subscriptions list. */
+export function fakeContext(memento: vscode.Memento): ServicesContext {
+  return { workspaceState: memento, subscriptions: [] };
+}
+
+/** A task the fake parser adds to a file's real tasks. */
+export interface ExtraTask {
+  label: string;
+  hidden?: boolean;
+  detail?: string;
+  pinComment?: PinComment;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function lineStartsOf(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n') {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+function positionAt(lineStarts: readonly number[], offset: number): Position {
+  let line = 0;
+  while (line + 1 < lineStarts.length && (lineStarts[line + 1] ?? Infinity) <= offset) {
+    line++;
+  }
+  return { line, character: offset - (lineStarts[line] ?? 0) };
+}
+
+const PIN_COMMENT = /^\s*\/\/\s*@tasks\.pin(?:=(.*))?\s*$/;
+
+function pinCommentAbove(lines: readonly string[], objectLine: number): PinComment | undefined {
+  const above = lines[objectLine - 1];
+  if (objectLine === 0 || above === undefined) {
+    return undefined;
+  }
+  const match = PIN_COMMENT.exec(above.replace(/\r$/, ''));
+  if (!match) {
+    return undefined;
+  }
+  const name = match[1]?.trim();
+  const position = { line: objectLine - 1, character: above.indexOf('//') };
+  return name ? { name, position } : { position };
+}
+
+function isHidden(task: Record<string, unknown>): boolean {
+  if (task.hide === true) {
+    return true;
+  }
+  const options = task.options;
+  return isRecord(options) && isRecord(options.statusbar) && options.statusbar.hide === true;
+}
+
+/** A small stand-in for section A's parser, built on jsonc-parser. */
+export function fakeParse(text: string, source: TaskFileSource): ParseResult {
+  const root = parseTree(text);
+  const arrayPath = source.kind === 'tasksJson' ? ['tasks'] : ['tasks', 'tasks'];
+  const array = root ? findNodeAtLocation(root, arrayPath) : undefined;
+  const entries: TaskEntry[] = [];
+  if (!array || array.type !== 'array') {
+    return { entries, warnings: [] };
+  }
+  const lineStarts = lineStartsOf(text);
+  const lines = text.split('\n');
+  const seen = new Set<string>();
+  (array.children ?? []).forEach((node: Node, index: number) => {
+    if (node.type !== 'object') {
+      return;
+    }
+    const value: unknown = getNodeValue(node);
+    if (!isRecord(value) || typeof value.label !== 'string' || seen.has(value.label)) {
+      return;
+    }
+    seen.add(value.label);
+    const labelProperty = (node.children ?? []).find((property) => property.children?.[0]?.value === 'label');
+    const labelOffset = labelProperty?.children?.[0]?.offset ?? node.offset;
+    const objectLine = positionAt(lineStarts, node.offset).line;
+    const entry: TaskEntry = {
+      id: taskId(source.folderKey, value.label),
+      label: value.label,
+      folderKey: source.folderKey,
+      fileUri: source.fileUri,
+      index,
+      labelPosition: positionAt(lineStarts, labelOffset),
+      hidden: isHidden(value),
+      statusBar: {},
+    };
+    if (typeof value.type === 'string') {
+      entry.type = value.type;
+    }
+    if (typeof value.detail === 'string') {
+      entry.detail = value.detail;
+    }
+    const pinComment = pinCommentAbove(lines, objectLine);
+    if (pinComment) {
+      entry.pinComment = pinComment;
+    }
+    entries.push(entry);
+  });
+  return { entries, warnings: [] };
+}
+
+/** Fake `CoreFunctions`: records every call, and lets a test add tasks, warnings or failures per folder key. */
+export class FakeCore implements CoreFunctions {
+  /** Every `parseTaskFile` call, in order. */
+  readonly parseCalls: { text: string; source: TaskFileSource }[] = [];
+  /** Every `buildView` input, in order. */
+  readonly viewInputs: ViewInput[] = [];
+  /** Every view `buildView` returned, in order. */
+  readonly views: TaskView[] = [];
+  /** Tasks added after the file's own, per folder key. */
+  readonly extraTasks = new Map<string, ExtraTask[]>();
+  /** Warnings returned with a file's result, per folder key. */
+  readonly extraWarnings = new Map<string, ParseWarning[]>();
+  /** Folder keys whose own tasks are dropped (extra tasks still apply). */
+  readonly dropFileTasks = new Set<string>();
+  /** Folder keys whose parse throws. */
+  readonly throwOnParse = new Set<string>();
+  /** Warnings put into each built view. */
+  viewWarnings: string[] = [];
+  /** Makes `buildView` throw. */
+  throwOnBuild = false;
+
+  readonly parseTaskFile = (text: string, source: TaskFileSource): ParseResult => {
+    this.parseCalls.push({ text, source });
+    if (this.throwOnParse.has(source.folderKey)) {
+      throw new Error(`fake parse failure for ${source.folderKey}`);
+    }
+    const parsed = fakeParse(text, source);
+    const entries = this.dropFileTasks.has(source.folderKey) ? [] : parsed.entries;
+    const extra = (this.extraTasks.get(source.folderKey) ?? []).map((task, i): TaskEntry => {
+      const entry: TaskEntry = {
+        id: taskId(source.folderKey, task.label),
+        label: task.label,
+        folderKey: source.folderKey,
+        fileUri: source.fileUri,
+        index: 1000 + i,
+        labelPosition: { line: 0, character: 0 },
+        hidden: task.hidden ?? false,
+        statusBar: {},
+      };
+      if (task.detail !== undefined) {
+        entry.detail = task.detail;
+      }
+      if (task.pinComment) {
+        entry.pinComment = task.pinComment;
+      }
+      return entry;
+    });
+    return {
+      entries: [...entries, ...extra],
+      warnings: [...parsed.warnings, ...(this.extraWarnings.get(source.folderKey) ?? [])],
+    };
+  };
+
+  readonly buildView = (input: ViewInput): TaskView => {
+    this.viewInputs.push(input);
+    if (this.throwOnBuild) {
+      throw new Error('fake buildView failure');
+    }
+    const view: TaskView = { ...emptyView(input.settings), warnings: [...this.viewWarnings] };
+    this.views.push(view);
+    return view;
+  };
+
+  /** The latest `buildView` input. */
+  lastInput(): ViewInput | undefined {
+    return this.viewInputs[this.viewInputs.length - 1];
+  }
+
+  /** The latest view the fake returned. */
+  lastView(): TaskView | undefined {
+    return this.views[this.views.length - 1];
+  }
+
+  /** An entry of the latest input by id. */
+  entry(id: string): TaskEntry | undefined {
+    return this.lastInput()?.entries.find((e) => e.id === id);
+  }
+}
+
+/** Replaces properties for one test and puts the originals back. */
+export class Stubs {
+  private readonly restores: (() => void)[] = [];
+
+  replace<T extends object, K extends keyof T>(target: T, key: K, value: T[K]): void {
+    const original = target[key];
+    target[key] = value;
+    this.restores.push(() => {
+      target[key] = original;
+    });
+  }
+
+  restoreAll(): void {
+    while (this.restores.length > 0) {
+      this.restores.pop()?.();
+    }
+  }
+}
+
+/** One line written to the fake output channel. */
+export interface LogLine {
+  level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'append';
+  message: string;
+}
+
+function formatLog(message: string | Error, args: readonly unknown[]): string {
+  const head = message instanceof Error ? message.message : message;
+  return [head, ...args.map((arg) => (arg instanceof Error ? arg.message : String(arg)))].join(' ');
+}
+
+/** A `LogOutputChannel` that records what is written to it. */
+export class FakeLogChannel implements vscode.LogOutputChannel {
+  readonly lines: LogLine[] = [];
+  readonly logLevel = vscode.LogLevel.Info;
+  disposed = false;
+  private readonly levelEmitter = new vscode.EventEmitter<vscode.LogLevel>();
+  readonly onDidChangeLogLevel = this.levelEmitter.event;
+
+  constructor(readonly name: string) {}
+
+  trace(message: string, ...args: unknown[]): void {
+    this.lines.push({ level: 'trace', message: formatLog(message, args) });
+  }
+  debug(message: string, ...args: unknown[]): void {
+    this.lines.push({ level: 'debug', message: formatLog(message, args) });
+  }
+  info(message: string, ...args: unknown[]): void {
+    this.lines.push({ level: 'info', message: formatLog(message, args) });
+  }
+  warn(message: string, ...args: unknown[]): void {
+    this.lines.push({ level: 'warn', message: formatLog(message, args) });
+  }
+  error(error: string | Error, ...args: unknown[]): void {
+    this.lines.push({ level: 'error', message: formatLog(error, args) });
+  }
+  append(value: string): void {
+    this.lines.push({ level: 'append', message: value });
+  }
+  appendLine(value: string): void {
+    this.lines.push({ level: 'append', message: value });
+  }
+  replace(value: string): void {
+    this.lines.push({ level: 'append', message: value });
+  }
+  clear(): void {}
+  show(_columnOrPreserveFocus?: vscode.ViewColumn | boolean, _preserveFocus?: boolean): void {}
+  hide(): void {}
+  dispose(): void {
+    this.disposed = true;
+    this.levelEmitter.dispose();
+  }
+}
+
+/** Replaces `createOutputChannel` and `showWarningMessage`, recording what the services do with them. */
+export class WindowStub {
+  /** Every channel created, with the arguments it was created with. */
+  readonly channels: { name: string; options: string | { log: true } | undefined; channel: FakeLogChannel }[] = [];
+  /** Text of every warning message shown. */
+  readonly warningMessages: string[] = [];
+
+  constructor(stubs: Stubs) {
+    stubs.replace(vscode.window, 'createOutputChannel', (name: string, options?: string | { log: true }) => {
+      const channel = new FakeLogChannel(name);
+      this.channels.push({ name, options, channel });
+      return channel;
+    });
+    stubs.replace(vscode.window, 'showWarningMessage', (message: string, ..._rest: unknown[]) => {
+      this.warningMessages.push(message);
+      return Promise.resolve(undefined);
+    });
+  }
+
+  /** Every line of every channel, in order per channel. */
+  get lines(): LogLine[] {
+    return this.channels.flatMap((c) => c.channel.lines);
+  }
+
+  /** Lines at `level` that contain `text`. */
+  linesWith(level: LogLine['level'], text: string): LogLine[] {
+    return this.lines.filter((line) => line.level === level && line.message.includes(text));
+  }
+
+  /** Lines at any level that contain `text`. */
+  anyLinesWith(text: string): LogLine[] {
+    return this.lines.filter((line) => line.message.includes(text));
+  }
+}
+
+/** The workspace folder at `index`. Fails the test when the fixture isn't open. */
+export function folderAt(index: number): vscode.WorkspaceFolder {
+  const folder = vscode.workspace.workspaceFolders?.[index];
+  if (!folder) {
+    throw new Error(`the fixture should have a workspace folder at index ${index}`);
+  }
+  return folder;
+}
+
+/** The `alpha` folder. */
+export function alpha(): vscode.WorkspaceFolder {
+  return folderAt(0);
+}
+
+/** The `beta` folder. */
+export function beta(): vscode.WorkspaceFolder {
+  return folderAt(1);
+}
+
+/** Folder key of a workspace folder, as the services build it. */
+export function keyOf(folder: vscode.WorkspaceFolder): string {
+  return folder.uri.toString();
+}
+
+/** The `.vscode/tasks.json` URI of a folder. */
+export function tasksJsonUri(folder: vscode.WorkspaceFolder): vscode.Uri {
+  return vscode.Uri.joinPath(folder.uri, '.vscode', 'tasks.json');
+}
+
+/** The open `.code-workspace` file. */
+export function workspaceFileUri(): vscode.Uri {
+  const file = vscode.workspace.workspaceFile;
+  if (!file) {
+    throw new Error('the fixture should be opened as a .code-workspace');
+  }
+  return file;
+}
+
+/** Reads a file from disk as UTF-8. */
+export function readText(fsPath: string): Promise<string> {
+  return fs.readFile(fsPath, 'utf8');
+}
+
+/**
+ * Adds a task object at the start of the first `"tasks": [` array of a task file text:
+ * the root array of a tasks.json, `tasks.tasks` of a .code-workspace.
+ */
+export function withAddedTask(text: string, label: string): string {
+  const marker = '"tasks": [';
+  const at = text.indexOf(marker);
+  if (at < 0) {
+    throw new Error('the task file should have a "tasks": [ array');
+  }
+  const insertAt = at + marker.length;
+  const task = `\n    { "label": "${label}", "type": "shell", "command": "echo added", "problemMatcher": [] },`;
+  return text.slice(0, insertAt) + task + text.slice(insertAt);
+}
+
+/** A task as a provider or tasks.json would return it. Tests that use it stub executeTask, so it never runs. */
+export function fakeTask(name: string, source: string, scope: vscode.WorkspaceFolder | vscode.TaskScope.Global | vscode.TaskScope.Workspace): vscode.Task {
+  return new vscode.Task({ type: source === 'Workspace' ? 'shell' : source }, scope, name, source, new vscode.ShellExecution('echo fake'), []);
+}
+
+/** Remembers files before a test changes them and puts them back afterwards. */
+export class FileGuard {
+  private readonly originals = new Map<string, string | undefined>();
+
+  /** Saves the current content of `fsPath` (or that it doesn't exist) once per test. */
+  async save(fsPath: string): Promise<void> {
+    if (this.originals.has(fsPath)) {
+      return;
+    }
+    try {
+      this.originals.set(fsPath, await readText(fsPath));
+    } catch {
+      this.originals.set(fsPath, undefined);
+    }
+  }
+
+  /** Saves, then writes `text` to `fsPath`. */
+  async write(fsPath: string, text: string): Promise<void> {
+    await this.save(fsPath);
+    await fs.mkdir(path.dirname(fsPath), { recursive: true });
+    await fs.writeFile(fsPath, text, 'utf8');
+  }
+
+  /** Saves, then deletes `fsPath`. */
+  async remove(fsPath: string): Promise<void> {
+    await this.save(fsPath);
+    await fs.rm(fsPath, { force: true });
+  }
+
+  /** Puts every saved file back. Returns true when something had changed. */
+  async restoreAll(): Promise<boolean> {
+    let changed = false;
+    for (const [fsPath, original] of this.originals) {
+      let current: string | undefined;
+      try {
+        current = await readText(fsPath);
+      } catch {
+        current = undefined;
+      }
+      if (current === original) {
+        continue;
+      }
+      changed = true;
+      if (original === undefined) {
+        await fs.rm(fsPath, { force: true });
+      } else {
+        await fs.mkdir(path.dirname(fsPath), { recursive: true });
+        await fs.writeFile(fsPath, original, 'utf8');
+      }
+    }
+    this.originals.clear();
+    return changed;
+  }
+}
+
+/** Changes `taskBar.*` settings for one test and puts the old values back. */
+export class SettingsGuard {
+  private readonly restores: (() => Thenable<void>)[] = [];
+
+  /** Sets `taskBar.<key>` at `target`, for `folder` when the target is `WorkspaceFolder`. */
+  async set(key: string, value: unknown, target: vscode.ConfigurationTarget, folder?: vscode.WorkspaceFolder): Promise<void> {
+    const config = vscode.workspace.getConfiguration('taskBar', folder?.uri);
+    const inspected = config.inspect(key);
+    const original =
+      target === vscode.ConfigurationTarget.WorkspaceFolder
+        ? inspected?.workspaceFolderValue
+        : target === vscode.ConfigurationTarget.Workspace
+          ? inspected?.workspaceValue
+          : inspected?.globalValue;
+    this.restores.push(() => vscode.workspace.getConfiguration('taskBar', folder?.uri).update(key, original, target));
+    await config.update(key, value, target);
+  }
+
+  /** Puts every changed setting back. Returns true when something was restored. */
+  async restoreAll(): Promise<boolean> {
+    const changed = this.restores.length > 0;
+    while (this.restores.length > 0) {
+      await this.restores.pop()?.();
+    }
+    return changed;
+  }
+}
+
+/** Opens a file in an editor and makes it active. */
+export async function openFile(uri: vscode.Uri): Promise<vscode.TextEditor> {
+  return vscode.window.showTextDocument(uri);
+}
+
+/** Closes every editor. */
+export async function closeAllEditors(): Promise<void> {
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+}
+
+/** Terminates every task execution and waits a little for them to end. */
+export async function terminateAllTasks(): Promise<void> {
+  for (const execution of vscode.tasks.taskExecutions) {
+    execution.terminate();
+  }
+  const deadline = Date.now() + 3000;
+  while (vscode.tasks.taskExecutions.length > 0 && Date.now() < deadline) {
+    await sleep(50);
+  }
+}
+
+/** Everything one test needs: stubs, fakes and guards, created in `beforeEach` and torn down in `afterEach`. */
+export class Harness {
+  readonly stubs = new Stubs();
+  readonly window: WindowStub;
+  readonly core = new FakeCore();
+  readonly memento = new MemoryMemento();
+  readonly files = new FileGuard();
+  readonly settings = new SettingsGuard();
+  private readonly created: TaskBarServices[] = [];
+
+  constructor() {
+    this.window = new WindowStub(this.stubs);
+  }
+
+  /** Creates services on the given memento and core (the harness's by default). */
+  start(memento: vscode.Memento = this.memento, core: CoreFunctions = this.core): { services: TaskBarServices; context: ServicesContext } {
+    const context = fakeContext(memento);
+    const services = createServices(context, core);
+    this.created.push(services);
+    return { services, context };
+  }
+
+  /** Creates services and waits for the first `buildView` input. */
+  async startLoaded(memento: vscode.Memento = this.memento, core: FakeCore = this.core): Promise<{ services: TaskBarServices; input: ViewInput }> {
+    const before = core.viewInputs.length;
+    const { services } = this.start(memento, core);
+    await services.ready;
+    const input = await waitFor(() => core.viewInputs[before], LOAD_TIMEOUT_MS, 'the services should build a first view');
+    return { services, input };
+  }
+
+  /** Waits for a `buildView` input, made after `afterCount` inputs, that passes `predicate`. */
+  async nextInput(predicate: (input: ViewInput) => boolean, message: string, timeoutMs = CHANGE_TIMEOUT_MS, afterCount = 0): Promise<ViewInput> {
+    return waitFor(() => this.core.viewInputs.slice(afterCount).find(predicate), timeoutMs, message);
+  }
+
+  /** Disposes every services instance, then restores stubs, files, settings, editors and tasks. */
+  async teardown(): Promise<void> {
+    for (const services of this.created) {
+      try {
+        services.dispose();
+      } catch {
+        // A failing dispose has its own test. Teardown keeps going.
+      }
+    }
+    this.created.length = 0;
+    this.stubs.restoreAll();
+    await terminateAllTasks();
+    const filesChanged = await this.files.restoreAll();
+    const settingsChanged = await this.settings.restoreAll();
+    await closeAllEditors();
+    if (filesChanged || settingsChanged) {
+      // Let watcher and configuration events from the restore settle before the next test.
+      await sleep(400);
+    }
+  }
+}
+
