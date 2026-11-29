@@ -1,0 +1,120 @@
+// A fake TaskBarServices the UI tests drive by hand.
+import * as vscode from 'vscode';
+import type { Logger, TaskBarServices } from '../../../src/contracts';
+import { emptyView, type TaskEntry, type TaskView } from '../../../src/model';
+
+/** Service methods that act on one task. */
+export type EntryMethod = 'run' | 'goToDefinition' | 'revealPinComment' | 'pin' | 'unpin';
+
+/** One recorded call to the fake. */
+export type ServiceCall = { readonly method: EntryMethod; readonly entry: TaskEntry } | { readonly method: 'refresh' };
+
+/** A logger that keeps every message. */
+export class RecordingLogger implements Logger {
+  readonly infos: string[] = [];
+  readonly warns: string[] = [];
+  readonly warnOnces: string[] = [];
+  readonly errors: string[] = [];
+
+  info(message: string): void {
+    this.infos.push(message);
+  }
+
+  warn(message: string): void {
+    this.warns.push(message);
+  }
+
+  warnOnce(message: string): void {
+    this.warnOnces.push(message);
+  }
+
+  error(message: string): void {
+    this.errors.push(message);
+  }
+
+  /** Every warning, whether written with `warn` or `warnOnce`. */
+  get warnings(): string[] {
+    return [...this.warns, ...this.warnOnces];
+  }
+}
+
+/**
+ * Services with a view the test sets. Actions only record the call: pin and
+ * unpin don't change the view, tests do that with `setView`.
+ */
+export class FakeServices implements TaskBarServices {
+  readonly log = new RecordingLogger();
+  readonly ready = Promise.resolve();
+  readonly calls: ServiceCall[] = [];
+  private current: TaskView;
+  private readonly emitter = new vscode.EventEmitter<TaskView>();
+  readonly onDidChangeView = this.emitter.event;
+
+  constructor(initial: TaskView = emptyView()) {
+    this.current = initial;
+  }
+
+  get view(): TaskView {
+    return this.current;
+  }
+
+  /** Replaces the view and fires `onDidChangeView`. */
+  setView(next: TaskView): void {
+    this.current = next;
+    this.emitter.fire(next);
+  }
+
+  /** Entries passed to one method, in call order. */
+  entriesFor(method: EntryMethod): TaskEntry[] {
+    return this.calls.flatMap((call) => (call.method === method ? [call.entry] : []));
+  }
+
+  /** Ids of the entries passed to one method, in call order. */
+  idsFor(method: EntryMethod): string[] {
+    return this.entriesFor(method).map((e) => e.id);
+  }
+
+  /** Calls that act on a task, everything but `refresh`. */
+  get actionCalls(): ServiceCall[] {
+    return this.calls.filter((call) => call.method !== 'refresh');
+  }
+
+  async refresh(): Promise<void> {
+    this.calls.push({ method: 'refresh' });
+  }
+
+  /** By id first, then by label, over the view's groups and buttons. Hidden entries are never found. */
+  findEntry(idOrLabel: string): TaskEntry | undefined {
+    const entries = [
+      ...this.current.groups.flatMap((g) => [...g.pinned, ...g.unpinned]),
+      ...this.current.buttons,
+    ]
+      .map((i) => i.entry)
+      .filter((e) => !e.hidden);
+    return entries.find((e) => e.id === idOrLabel) ?? entries.find((e) => e.label === idOrLabel);
+  }
+
+  async run(entry: TaskEntry): Promise<void> {
+    this.calls.push({ method: 'run', entry });
+  }
+
+  async goToDefinition(entry: TaskEntry): Promise<void> {
+    this.calls.push({ method: 'goToDefinition', entry });
+  }
+
+  async revealPinComment(entry: TaskEntry): Promise<void> {
+    this.calls.push({ method: 'revealPinComment', entry });
+  }
+
+  async pin(entry: TaskEntry): Promise<void> {
+    this.calls.push({ method: 'pin', entry });
+  }
+
+  async unpin(entry: TaskEntry): Promise<void> {
+    this.calls.push({ method: 'unpin', entry });
+  }
+
+  dispose(): void {
+    this.emitter.dispose();
+  }
+}

@@ -1,0 +1,180 @@
+import * as vscode from 'vscode';
+import { VSCODE_RUN_TASK_COMMAND } from '../constants';
+import type { TaskBarServices } from '../contracts';
+import type { TaskItem, TaskView } from '../model';
+import { rowIconId } from './text';
+
+/** What a row button does. */
+export type RowAction = 'goToDefinition' | 'pin' | 'unpin' | 'revealPinComment';
+
+/** A QuickPick button that knows its action. */
+export interface RowButton extends vscode.QuickInputButton {
+  readonly action: RowAction;
+}
+
+/** A QuickPick entry: a group separator, a task row, or the "Run Task..." row. */
+export type TaskPickItem =
+  | (vscode.QuickPickItem & { readonly type: 'separator' })
+  | (Omit<vscode.QuickPickItem, 'buttons'> & { readonly type: 'task'; readonly task: TaskItem; readonly buttons: readonly RowButton[] })
+  | (vscode.QuickPickItem & { readonly type: 'runTask' });
+
+const PLACEHOLDER = 'Select a task to run';
+
+function rowButton(action: RowAction, icon: string, tooltip: string): RowButton {
+  return { action, iconPath: new vscode.ThemeIcon(icon), tooltip };
+}
+
+function buttonsFor(task: TaskItem): RowButton[] {
+  const definition = rowButton('goToDefinition', 'go-to-file', 'Go to Definition');
+  if (!task.pinned) {
+    return [definition, rowButton('pin', 'pin', 'Pin')];
+  }
+  // A comment pin lives in the file, so the only thing to do is to open it.
+  return task.pinSource === 'comment'
+    ? [definition, rowButton('revealPinComment', 'pinned', 'Pinned by a comment in the task file: open it')]
+    : [definition, rowButton('unpin', 'pinned', 'Unpin')];
+}
+
+function taskRow(task: TaskItem): TaskPickItem {
+  const icon = rowIconId(task);
+  // VS Code drops the color of a ThemeIcon in a QuickPick, so the icon is plain.
+  return {
+    type: 'task',
+    task,
+    label: task.name,
+    ...(task.detail ? { description: task.detail } : {}),
+    ...(icon === undefined ? {} : { iconPath: new vscode.ThemeIcon(icon) }),
+    buttons: buttonsFor(task),
+  };
+}
+
+/** Builds the QuickPick entries for a view: separators, pinned then unpinned rows, then the "Run Task..." row. */
+export function buildPickItems(view: TaskView): TaskPickItem[] {
+  const items: TaskPickItem[] = [];
+  for (const group of view.groups) {
+    const rows = [...group.pinned, ...group.unpinned];
+    if (rows.length === 0) {
+      continue;
+    }
+    if (view.showGroupHeaders) {
+      items.push({ type: 'separator', kind: vscode.QuickPickItemKind.Separator, label: group.folder.name });
+    }
+    items.push(...rows.map(taskRow));
+  }
+  items.push({ type: 'separator', kind: vscode.QuickPickItemKind.Separator, label: '' });
+  items.push({ type: 'runTask', label: 'Run Task...', iconPath: new vscode.ThemeIcon('play'), alwaysShow: true });
+  return items;
+}
+
+function isRowButton(button: vscode.QuickInputButton): button is RowButton {
+  return 'action' in button;
+}
+
+/** The task list QuickPick. At most one is open at a time. */
+export class TaskList implements vscode.Disposable {
+  private open: { readonly quickPick: vscode.QuickPick<TaskPickItem>; readonly listeners: vscode.Disposable } | undefined;
+
+  constructor(private readonly services: TaskBarServices) {}
+
+  /** The open QuickPick, undefined when the list is closed. */
+  get quickPick(): vscode.QuickPick<TaskPickItem> | undefined {
+    return this.open?.quickPick;
+  }
+
+  /** Opens the list, or focuses the one already open. */
+  show(): void {
+    if (this.open) {
+      this.open.quickPick.show();
+      return;
+    }
+    const quickPick = vscode.window.createQuickPick<TaskPickItem>();
+    quickPick.placeholder = PLACEHOLDER;
+    quickPick.matchOnDescription = true;
+    quickPick.items = buildPickItems(this.services.view);
+    const listeners = vscode.Disposable.from(
+      quickPick.onDidAccept(() => {
+        const picked = quickPick.selectedItems[0] ?? quickPick.activeItems[0];
+        if (picked) {
+          void this.accept(picked);
+        }
+      }),
+      quickPick.onDidTriggerItemButton((event) => void this.triggerButton(event.item, event.button)),
+      quickPick.onDidHide(() => this.close()),
+      // Followed only while open: the subscription goes away with the list.
+      this.services.onDidChangeView((view) => this.render(quickPick, view)),
+    );
+    this.open = { quickPick, listeners };
+    quickPick.show();
+  }
+
+  /** Handles accepting an entry: runs the task or VS Code's Run Task picker, then closes the list. */
+  async accept(item: TaskPickItem): Promise<void> {
+    if (item.type === 'task') {
+      this.hide();
+      await this.services.run(item.task.entry);
+    } else if (item.type === 'runTask') {
+      this.hide();
+      await vscode.commands.executeCommand(VSCODE_RUN_TASK_COMMAND);
+    }
+  }
+
+  /** Handles a row button. Pin actions keep the list open, go to definition closes it. */
+  async triggerButton(item: TaskPickItem, button: vscode.QuickInputButton): Promise<void> {
+    if (item.type !== 'task' || !isRowButton(button)) {
+      return;
+    }
+    const { entry } = item.task;
+    switch (button.action) {
+      case 'goToDefinition':
+        this.hide();
+        await this.services.goToDefinition(entry);
+        break;
+      case 'revealPinComment':
+        this.hide();
+        await this.services.revealPinComment(entry);
+        break;
+      case 'pin':
+      case 'unpin': {
+        await (button.action === 'pin' ? this.services.pin(entry) : this.services.unpin(entry));
+        // The view event usually arrives on its own. Rendering again is harmless and covers a service that waits for the debounce.
+        const quickPick = this.open?.quickPick;
+        if (quickPick) {
+          this.render(quickPick, this.services.view);
+        }
+        break;
+      }
+    }
+  }
+
+  /** Closes the list if it is open. */
+  hide(): void {
+    this.close();
+  }
+
+  dispose(): void {
+    this.close();
+  }
+
+  /** Replaces the items and puts the cursor back on the row of the same task. */
+  private render(quickPick: vscode.QuickPick<TaskPickItem>, view: TaskView): void {
+    const active = quickPick.activeItems[0];
+    const activeId = active?.type === 'task' ? active.task.entry.id : undefined;
+    const items = buildPickItems(view);
+    quickPick.items = items;
+    const same = items.find((i) => i.type === 'task' && i.task.entry.id === activeId);
+    if (activeId !== undefined && same) {
+      quickPick.activeItems = [same];
+    }
+  }
+
+  /** Tears the list down once, whether it was closed by us or by the user. */
+  private close(): void {
+    const open = this.open;
+    if (!open) {
+      return;
+    }
+    this.open = undefined;
+    open.listeners.dispose();
+    open.quickPick.dispose();
+  }
+}
