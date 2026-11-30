@@ -1,7 +1,8 @@
 // Turns one element of a task array into a TaskEntry.
 import { getNodeValue, type Node } from 'jsonc-parser';
-import type { PinComment, TaskEntry, TaskFileSource } from '../model';
+import type { TaskEntry, TaskFileSource } from '../model';
 import { taskId } from '../model';
+import type { CommentTags } from './commentTags';
 import type { LineIndex } from './text';
 import { finishIcon, finishOptions, isRecord, mergeOptions, nonEmptyString, platformBlock, readIcon, readStatusBarLevel } from './statusBarOptions';
 
@@ -31,8 +32,8 @@ export interface FileContext {
   fileLevel: unknown;
 }
 
-/** Builds the entry of a task object whose label is `label`. */
-export function buildEntry(task: Node, label: string, index: number, pin: PinComment | undefined, context: FileContext): TaskEntry {
+/** Builds the entry of a task object whose label is `label`. `tags` are the comment tags right above it. */
+export function buildEntry(task: Node, label: string, index: number, tags: CommentTags | undefined, context: FileContext): TaskEntry {
   const { source, lines, fileLevel } = context;
   const value: unknown = getNodeValue(task);
   const statusBar = finishOptions(
@@ -62,6 +63,8 @@ export function buildEntry(task: Node, label: string, index: number, pin: PinCom
     ...(icon !== undefined && { icon }),
     hidden: own.hide === true || statusBar.hide === true,
     statusBar,
-    ...(pin !== undefined && { pinComment: pin }),
+    ...(tags?.pin !== undefined && { pinComment: tags.pin }),
+    ...(tags?.icon !== undefined && { commentIcon: tags.icon }),
+    ...(tags?.detail !== undefined && { commentDetail: tags.detail }),
   };
 }

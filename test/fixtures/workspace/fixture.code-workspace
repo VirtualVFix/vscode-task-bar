@@ -7,6 +7,9 @@
   "tasks": {
     "version": "2.0.0",
     "tasks": [
+      // Comment tags: an icon and a detail stacked above the pin.
+      // @tasks.icon=rocket
+      // @tasks.detail=Says hello from the workspace file
       // @tasks.pin=ws hello
       {
         "label": "workspace hello",

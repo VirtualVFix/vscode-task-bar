@@ -78,7 +78,8 @@ describe('e2e: pins', () => {
     const { services, ui } = e2e().extension;
     await waitForView(services, (v) => viewButtonIds(v).includes(wsHelloId), 'ws hello should have a button');
     assert.equal(uiButton(ui, allTestsId())?.text, 'all tests');
-    assert.equal(uiButton(ui, wsHelloId)?.text, 'ws hello');
+    // ws hello also has `// @tasks.icon=rocket` in its stack, so its button starts with that icon.
+    assert.equal(uiButton(ui, wsHelloId)?.text, '$(rocket) ws hello');
   });
 
   it("opens alpha's tasks.json at the pin comment when taskBar.unpinItem runs on a comment pin", async () => {

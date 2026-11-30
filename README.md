@@ -17,7 +17,8 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 ## Links
 - [Tasks in VS Code](https://code.visualstudio.com/docs/editor/tasks)
 - [Multi-root workspaces](https://code.visualstudio.com/docs/editing/workspaces/multi-root-workspaces)
-- [Icons in labels](https://code.visualstudio.com/api/references/icons-in-labels)
+- [Icons in labels, icon listing](https://code.visualstudio.com/api/references/icons-in-labels#icon-listing)
+- [Codicon browser](https://microsoft.github.io/vscode-codicons/dist/codicon.html)
 - [Theme color IDs](https://code.visualstudio.com/api/references/theme-color)
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
@@ -34,6 +35,12 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 - [Pinning](#pinning)
   - [Pin from the list](#pin-from-the-list)
   - [Pin with a comment](#pin-with-a-comment)
+- [Comment tags](#comment-tags)
+  - [The tags](#the-tags)
+  - [Stacks](#stacks)
+  - [Where a tag can go](#where-a-tag-can-go)
+  - [Warnings](#warnings)
+- [Choosing an icon](#choosing-an-icon)
 - [Status bar buttons](#status-bar-buttons)
   - [Text and icon](#text-and-icon)
   - [Colors](#colors)
@@ -69,6 +76,7 @@ npm run package
 - Shows one main item in the status bar. A hover shows the task list above it. A click expands the same list, or opens it as a QuickPick, as you choose. The item can be hidden.
 - Groups the list by folder, with pinned tasks first. Sorting and a scope filter are settings.
 - Gives each pinned task a status bar button with its own text, icon and colors.
+- Reads comment tags above a task (`// @tasks.pin`, `// @tasks.icon`, `// @tasks.detail`), so you can pin a task and set its icon and detail without changing the task itself.
 - Shows a spinner on the row and the button while a task runs.
 - Adds completion for `options.statusbar` in `tasks.json` and in `.code-workspace` files.
 
@@ -155,7 +163,7 @@ A pinned task moves to the top of its group and gets its own status bar button. 
 Use the Pin row button, or `Task Bar: Pin Task...` from the command palette. These pins live in VS Code's workspace storage, keyed by folder and task label, so they stay with the workspace and don't change your files. Unpin them the same way. A pin whose task was renamed or removed does nothing.
 
 ### Pin with a comment
-Put `// @tasks.pin` on the line directly above a task object. `// @tasks.pin=<name>` also sets the name shown in the list and on the button. The task still runs under its real label.
+Put `// @tasks.pin` directly above a task object, or anywhere in the stack of comment tags right above it (see Stacks). `// @tasks.pin=<name>` also sets the name shown in the list and on the button. The task still runs under its real label.
 
 ```jsonc
 "tasks": [
@@ -176,24 +184,126 @@ Put `// @tasks.pin` on the line directly above a task object. `// @tasks.pin=<na
 
 This works in `tasks.json` and in the `tasks` section of a `.code-workspace` file. Spaces around `=` are fine, and the name is trimmed. An empty name pins the task under its normal name.
 
-The comment must be a line comment on its own line, and the task's opening brace must start on the next line. The pin is ignored, with a warning in the output channel, when:
+`@tasks.pin` is one of three comment tags. It can sit in a stack with `@tasks.icon` and `@tasks.detail`, and every placement rule and warning is described under Comment tags.
 
-- another comment or a blank line sits between the comment and the task
-- the comment follows other text on its line
-- the comment is outside the `tasks` array or inside a task object
-- the pin is a block comment such as `/* @tasks.pin */`
+A task pinned by a comment can't be unpinned from the UI. Its Unpin action opens the file at the comment, and you delete the comment yourself. When a task has both kinds of pin, the comment wins.
+
+## Comment tags
+Comment tags are line comments above a task. They set a pin, an icon and a detail without touching the task object. They work in `tasks.json` and in the `tasks` section of a `.code-workspace` file, and VS Code itself ignores them.
 
 ```jsonc
-// @tasks.pin
-// This second comment breaks the pin.
+"tasks": [
+  // @tasks.pin=build
+  // @tasks.icon=tools
+  // @tasks.detail=Compiles the app with esbuild
+  {
+    "label": "npm: build"
+  },
+
+  // icon and detail work without a pin too
+  // @tasks.icon=beaker
+  { "label": "test" }
+]
+```
+
+### The tags
+| Tag | Value | What it does |
+|-----|-------|--------------|
+| `// @tasks.pin` | An optional name after `=` | Pins the task. The name shows in the list and on the button. See Pin with a comment |
+| `// @tasks.icon=<id>` | A codicon id | Sets the icon of the task in the list, the hover and on its button |
+| `// @tasks.detail=<text>` | The rest of the line | Sets the detail: the description of the list row and the tooltip of the button |
+
+Spaces around `=` are fine. Tag names are lowercase. A task with only an icon or a detail tag isn't pinned.
+
+The icon is written as `tools`, as `$(tools)`, or with a `~spin` suffix, like `sync~spin`. Task Bar doesn't check the id against a list of icons, so a name that doesn't exist shows no icon. See Choosing an icon. The detail is the rest of the line, trimmed, and may hold any text, including `=`.
+
+A comment icon has no color of its own. It takes the color of the icon it replaces, so adding the tag doesn't change the button color. The icon, detail and name chains are listed under Text and icon.
+
+### Stacks
+Tag lines form a stack. Each line comment is directly above the task or directly above another tag line of the same stack. The tags can be in any order.
+
+- A plain comment, line or block, above the whole stack is fine. It isn't part of the stack.
+- A blank line, a plain comment or a block comment between a tag and the task breaks the stack. The tags above the break are ignored, with a warning. The tags below it still apply.
+- Any line comment that starts with `@tasks.` is a tag line. A broken one, like `// @tasks.icn=tools`, `// @tasks.icon tools` or `// @tasks.icon:tools`, gets its own warning and doesn't break the stack. The other tags still apply.
+- Use each tag once per task. When a tag repeats in one stack, the first valid one is kept and every later valid one gets a warning. A broken line doesn't count, so a corrected line below it applies. This is also true for two `@tasks.pin` lines.
+
+```jsonc
+// Builds the app. A plain comment above the stack is fine.
+// @tasks.detail=Compiles the app with esbuild
+// @tasks.pin=build
 {
-  "label": "not pinned"
+  "label": "npm: build"
+}
+
+// @tasks.icon=tools
+// This plain comment breaks the stack, so the icon is ignored.
+{
+  "label": "lint"
 }
 ```
 
-`// @tasks.pin foo` and `// @tasks.pinned` aren't pin comments and are skipped without a warning. With two pin comments stacked above one task, the lower one applies.
+A value written without `=`, like `// @tasks.pin foo`, `// @tasks.icon tools` or `// @tasks.detail:text`, is ignored with a warning. A bare `// @tasks.pin` is a pin with no name.
 
-A task pinned by a comment can't be unpinned from the UI. Its Unpin action opens the file at the comment, and you delete the comment yourself. When a task has both kinds of pin, the comment wins.
+A stack above a task that Task Bar skips (no label, or a label used before in the file) is dropped, and the skipped task has its own warning.
+
+### Where a tag can go
+Each tag must be a line comment on its own line, and the task's opening brace must start on the line below the stack. A tag is ignored, with a warning, when:
+
+- the comment follows other text on its line
+- the comment is outside the `tasks` array, or inside a task object
+- the comment is a block comment such as `/* @tasks.icon=tools */`
+- a blank line or a plain comment sits between the tag and the task
+
+### Warnings
+Problems with tags go to the Task Bar channel in the Output panel, with the file name and the line of the comment. They show once until you run `Task Bar: Refresh Tasks`.
+
+| Problem | Message |
+|---------|---------|
+| Block comment with a tag | `Comment tags must be line comments, like // @tasks.pin. This block comment is ignored.` |
+| Wrong place | `@tasks.<tag> ignored: <reason>.` The reason is one of `it comes after other text on its line`, `it is outside the tasks array`, `it is inside a task` and `it must be on the line directly above a task` |
+| Repeated tag | `Duplicate @tasks.<tag> ignored. The first valid one in the stack is used.` |
+| Icon is not an id | `@tasks.icon ignored: "<value>" is not a codicon id. Write an id like tools, $(tools) or sync~spin.` |
+| Icon is empty | `@tasks.icon ignored: the icon id is empty.` |
+| Detail is empty | `@tasks.detail ignored: the detail text is empty.` |
+| A value without `=` | `@tasks.pin ignored: write it with =, like // @tasks.pin=build.`, and the same for `@tasks.icon` (`// @tasks.icon=tools`) and `@tasks.detail` (`// @tasks.detail=Builds the app`) |
+| Unknown tag | `Unknown comment tag @tasks.<word> ignored. Known tags: @tasks.pin, @tasks.icon, @tasks.detail.` |
+
+An unknown tag is any `// @tasks.<word>` line where the word isn't `pin`, `icon` or `detail`, such as `@tasks.icn`, `@tasks.pinned` or `@tasks.Icon`, whatever follows the word. It gets this one warning wherever it is. A block comment with an unknown tag gets none.
+
+An invalid icon or an empty detail is ignored on its own. The other tags of the stack still apply.
+
+## Choosing an icon
+Icons are codicons, the icon set of VS Code. Find an id in one of these:
+
+- [Icons in labels, icon listing](https://code.visualstudio.com/api/references/icons-in-labels#icon-listing): the official list of ids
+- [Codicon browser](https://microsoft.github.io/vscode-codicons/dist/codicon.html): search and preview
+
+Write the id in one of these ways:
+
+| Where | Form | Example |
+|-------|------|---------|
+| `// @tasks.icon=` | `id` or `$(id)` | `// @tasks.icon=tools` |
+| `icon` or `options.statusbar.icon` | `{ "id": "<id>" }` | `"icon": { "id": "tools" }` |
+| A `label` or `options.statusbar.label` | `$(id)` in the text | `"$(tools) build"` |
+
+An id uses lowercase letters, digits and hyphens. `~spin` after the id makes the icon spin, like `sync~spin`. Task Bar already spins the icon of a running task, so you only need it for an icon that should always spin.
+
+VS Code adds icons in most releases. An icon from a newer VS Code may not exist on 1.81, and then it shows no icon. Task Bar can't tell, so it doesn't warn. If a name shows nothing, try an older icon, or check the id against the listing for your VS Code version.
+
+These old icons work on every supported VS Code:
+
+| Icon id | A good fit for |
+|---------|----------------|
+| `tools` | Build, compile |
+| `beaker` | Tests |
+| `play` | Start, run |
+| `rocket` | Deploy, release |
+| `debug-alt` | Debug |
+| `package` | Install, package |
+| `sync` | Sync, fetch, refresh |
+| `cloud-upload` | Upload, publish |
+| `check` | Lint, verify |
+| `terminal` | Shell scripts |
 
 ## Status bar buttons
 By default only pinned tasks get a button. With `taskBar.statusBar.items` set to `all`, every task that isn't hidden gets one. A click on a button runs its task.
@@ -208,9 +318,24 @@ The button text is the icon, a space, then the name. The name is the first of th
 3. `options.statusbar.label`
 4. The task's `label`
 
-The icon is `options.statusbar.icon`, else the task's own `icon`. The name can also hold `$(icon)` syntax of its own, for example `$(beaker) lint`. While the task runs, the icon spins. Use `options.statusbar.running.icon` to swap it. A running task with no icon at all gets `$(sync~spin)`.
+The icon is the first of these that is set:
 
-The tooltip is `options.statusbar.detail`, else the task's `detail`. A button with neither has no tooltip. The tooltip is always plain text.
+1. `options.statusbar.running.icon`, while the task runs
+2. The `@tasks.icon` comment tag
+3. `options.statusbar.icon`
+4. The task's own `icon`
+
+A comment icon has no color of its own. It keeps the color of the icon it replaces, which is `options.statusbar.icon` when set, else the task's `icon`. The color chain below is the same with or without the tag. An `icon` with a `color` but no `id` is ignored, so it can't color a tag icon. Use `options.statusbar.color` for that.
+
+The name can also hold `$(icon)` syntax of its own, for example `$(beaker) lint`. While the task runs, the icon spins. A running task with no icon at all gets `$(sync~spin)`.
+
+The tooltip is the first of these that is set:
+
+1. The `@tasks.detail` comment tag
+2. `options.statusbar.detail`
+3. The task's `detail`
+
+A button with none of them has no tooltip. The tooltip is always plain text. The list row and the hover show the same icon and detail. The detail is also the row description.
 
 ### Colors
 The text color of a button is the first of these that is set:
@@ -260,6 +385,8 @@ Per-task options go in `options.statusbar`. The names match Tasks.
 | `running` | object | Overrides used while the task runs: `label`, `icon`, `color`, `backgroundColor` |
 
 A task's own `"hide": true` also hides it from Task Bar, the same way VS Code's Run Task picker skips it. A field that `running` leaves out keeps its normal value.
+
+The `@tasks.icon` and `@tasks.detail` comment tags beat `options.statusbar.icon` and `options.statusbar.detail`. See Comment tags.
 
 ```jsonc
 {
@@ -396,7 +523,7 @@ The `options.statusbar` blocks in your task files need no change.
 Task Bar writes to the Task Bar channel in the Output panel. It logs:
 
 - tasks that were skipped, because they have no label or repeat a label already used in the same file
-- pin comments that were ignored, with the reason
+- comment tags that were ignored, with the reason, such as a misplaced, repeated, unknown or invalid tag
 - invalid `filePattern` values
 - errors in a task file
 - tasks that VS Code can't match to an entry of the file
@@ -405,7 +532,7 @@ Task Bar writes to the Task Bar channel in the Output panel. It logs:
 These warnings show once until you run `Task Bar: Refresh Tasks`. Two kinds repeat on every try: a task that can't run (VS Code has no task with its name, or it fails to start) logs a warning and shows a notification, and a command argument that matches no task logs a warning.
 
 ## For AI agents
-[docs/agents-task-bar.md](docs/agents-task-bar.md) tells coding agents (Claude Code, Codex, Copilot and others) how to write `tasks.json` for Task Bar: short labels, a `detail` on every task, icons, which tasks to pin and how, warning colors for risky tasks, and hidden helper tasks.
+[docs/agents-task-bar.md](docs/agents-task-bar.md) tells coding agents (Claude Code, Codex, Copilot and others) how to write `tasks.json` for Task Bar: short labels, a one-line detail on every task, icons, which tasks to pin and how, the `@tasks.pin`, `@tasks.icon` and `@tasks.detail` comment tags, warning colors for risky tasks, and hidden helper tasks.
 
 An agent reads it when your project points to it. Add this to your project's `AGENTS.md` or `CLAUDE.md`:
 

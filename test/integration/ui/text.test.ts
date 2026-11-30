@@ -53,6 +53,10 @@ describe('ui text', () => {
       assert.equal(buttonText(item('build', { name: 'Build', icon: { id: 'tools' }, running: true })), '$(tools~spin) Build');
     });
 
+    it('shows a spinning icon once while running, when the icon id already ends with ~spin', () => {
+      assert.equal(buttonText(item('build', { name: 'Build', icon: { id: 'tools~spin' }, running: true })), '$(tools~spin) Build');
+    });
+
     it('shows the sync spinner and the name while running without an icon', () => {
       assert.equal(buttonText(item('build', { name: 'Build', running: true })), '$(sync~spin) Build');
     });
@@ -81,6 +85,18 @@ describe('ui text', () => {
 
     it('is undefined for a task without an icon that is not running', () => {
       assert.equal(rowIconId(item('build')), undefined);
+    });
+
+    it('does not add a second ~spin to a running task whose icon already spins, as from "icon": { "id": "sync~spin" }', () => {
+      assert.equal(rowIconId(item('build', { icon: { id: 'sync~spin' }, running: true })), 'sync~spin');
+    });
+
+    it('does not add a second ~spin to a running task tagged // @tasks.icon=tools~spin', () => {
+      assert.equal(rowIconId(item('build', { icon: { id: 'tools~spin' }, running: true })), 'tools~spin');
+    });
+
+    it('keeps the ~spin of an icon that spins while the task is idle', () => {
+      assert.equal(rowIconId(item('build', { icon: { id: 'tools~spin' } })), 'tools~spin');
     });
   });
 

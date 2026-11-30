@@ -1,7 +1,7 @@
 // Section A owns this file. Signature fixed by the manager.
 import { getNodeValue, parseTree, printParseErrorCode, type Node, type ParseError } from 'jsonc-parser';
-import type { ParseResult, ParseWarning, PinComment, TaskEntry, TaskFileSource } from '../model';
-import { scanPinComments } from './pinComments';
+import type { ParseResult, ParseWarning, TaskEntry, TaskFileSource } from '../model';
+import { scanCommentTags, type CommentTags } from './commentTags';
 import { createLineIndex, type LineIndex } from './text';
 import { buildEntry, findProperty, labelOf, type FileContext } from './taskEntry';
 
@@ -35,13 +35,13 @@ function readFile(text: string, source: TaskFileSource, entries: TaskEntry[], wa
     warnings.push({ message: '"tasks" is not an array, so no tasks were read.', position: lines.positionAt(tasksProperty.key.offset) });
   }
 
-  const pinScan = scanPinComments(text, lines, tasksArray);
-  warnings.push(...pinScan.warnings);
+  const tagScan = scanCommentTags(text, lines, tasksArray);
+  warnings.push(...tagScan.warnings);
   if (tasksArray) {
     const fileLevel: unknown = holder ? getNodeValue(holder) : undefined;
-    readTasks(tasksArray, { source, lines, fileLevel }, pinScan.pins, entries, warnings);
+    readTasks(tasksArray, { source, lines, fileLevel }, tagScan.tags, entries, warnings);
   }
-  // Parse errors, task problems and pin problems come from three passes, so put them back in file order.
+  // Parse errors, task problems and comment tag problems come from three passes, so put them back in file order.
   warnings.sort(byPosition);
 }
 
@@ -70,7 +70,7 @@ function findHolder(root: Node | undefined, source: TaskFileSource, lines: LineI
 function readTasks(
   tasksArray: Node,
   context: FileContext,
-  pins: ReadonlyMap<number, PinComment>,
+  tags: ReadonlyMap<number, CommentTags>,
   entries: TaskEntry[],
   warnings: ParseWarning[],
 ): void {
@@ -91,6 +91,6 @@ function readTasks(
       return;
     }
     seen.add(label);
-    entries.push(buildEntry(element, label, index, pins.get(index), context));
+    entries.push(buildEntry(element, label, index, tags.get(index), context));
   });
 }

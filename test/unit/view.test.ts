@@ -258,6 +258,142 @@ describe('buildView', () => {
     });
   });
 
+  describe('comment icon and detail', () => {
+    const COMMENT_ICON = { id: 'rocket' };
+
+    /** The item of a single entry while it runs. */
+    function runningItem(extra: EntryExtra, overrides: InputOverrides = {}): TaskItem {
+      const entry = makeEntry(A, 'task', 0, extra);
+      return itemOf(buildView(makeInput({ entries: [entry], running: new Set([entry.id]), ...overrides })), 'task');
+    }
+
+    it('uses the comment icon over options.statusbar.icon and the task icon', () => {
+      const item = singleItem({ commentIcon: COMMENT_ICON, icon: { id: 'tools' }, statusBar: { icon: { id: 'beaker' } } });
+      assert.equal(item.icon?.id, 'rocket');
+    });
+
+    it('uses the comment icon over the task icon', () => {
+      assert.equal(singleItem({ commentIcon: COMMENT_ICON, icon: { id: 'tools' } }).icon?.id, 'rocket');
+    });
+
+    it('uses the comment icon when no other icon is set', () => {
+      assert.deepEqual(defined(singleItem({ commentIcon: COMMENT_ICON }).icon), { id: 'rocket' });
+    });
+
+    it('keeps a ~spin comment icon id as it is', () => {
+      assert.equal(singleItem({ commentIcon: { id: 'sync~spin' } }).icon?.id, 'sync~spin');
+    });
+
+    it('uses running.icon over the comment icon while the task runs, with its own color', () => {
+      const item = runningItem({
+        commentIcon: COMMENT_ICON,
+        icon: { id: 'tools', color: 'task.icon' },
+        statusBar: { icon: { id: 'beaker', color: 'bar.icon' }, running: { icon: { id: 'eye', color: 'running.icon' } } },
+      });
+      assert.deepEqual(defined(item.icon), { id: 'eye', color: 'running.icon' });
+    });
+
+    it('colors a running task with the running icon color over the comment icon', () => {
+      const item = runningItem(
+        { commentIcon: COMMENT_ICON, statusBar: { icon: { id: 'beaker', color: 'bar.icon' }, running: { icon: { id: 'eye', color: 'running.icon' } } } },
+        { settings: { defaultColor: '#DEFA17' } },
+      );
+      assert.equal(item.color, 'running.icon');
+    });
+
+    it('ignores running.icon while the task is not running and uses the comment icon', () => {
+      assert.equal(singleItem({ commentIcon: COMMENT_ICON, statusBar: { running: { icon: { id: 'eye' } } } }).icon?.id, 'rocket');
+    });
+
+    it('keeps the comment icon while running when running.icon is unset', () => {
+      const item = runningItem({ commentIcon: COMMENT_ICON, icon: { id: 'tools', color: 'task.icon' }, statusBar: { running: { label: 'x' } } });
+      assert.deepEqual(defined(item.icon), { id: 'rocket', color: 'task.icon' });
+    });
+
+    it('gives the comment icon the color of options.statusbar.icon', () => {
+      const item = singleItem({ commentIcon: COMMENT_ICON, statusBar: { icon: { id: 'beaker', color: 'bar.icon' } } });
+      assert.deepEqual(defined(item.icon), { id: 'rocket', color: 'bar.icon' });
+    });
+
+    it('gives the comment icon the color of the task icon when options.statusbar.icon is unset', () => {
+      const item = singleItem({ commentIcon: COMMENT_ICON, icon: { id: 'tools', color: 'task.icon' } });
+      assert.deepEqual(defined(item.icon), { id: 'rocket', color: 'task.icon' });
+    });
+
+    it('prefers the color of options.statusbar.icon over the task icon color for the comment icon', () => {
+      const item = singleItem({ commentIcon: COMMENT_ICON, icon: { id: 'tools', color: 'task.icon' }, statusBar: { icon: { id: 'beaker', color: 'bar.icon' } } });
+      assert.deepEqual(defined(item.icon), { id: 'rocket', color: 'bar.icon' });
+    });
+
+    it('gives the comment icon no color when the options.statusbar.icon it replaces has none, even if the task icon has one', () => {
+      const item = singleItem({ commentIcon: COMMENT_ICON, icon: { id: 'tools', color: 'task.icon' }, statusBar: { icon: { id: 'beaker' } } });
+      assert.deepEqual(defined(item.icon), { id: 'rocket' });
+    });
+
+    it('gives the comment icon no color when neither replaced icon has one', () => {
+      const item = singleItem({ commentIcon: COMMENT_ICON, icon: { id: 'tools' }, statusBar: { icon: { id: 'beaker' } } });
+      assert.deepEqual(defined(item.icon), { id: 'rocket' });
+    });
+
+    it('gives the same item color with and without the comment icon', () => {
+      const cases: [string, EntryExtra, Partial<Settings>][] = [
+        ['statusbar icon color', { icon: { id: 'tools', color: 'task.icon' }, statusBar: { icon: { id: 'beaker', color: 'bar.icon' } } }, { defaultColor: '#DEFA17' }],
+        ['task icon color', { icon: { id: 'tools', color: 'task.icon' } }, { defaultColor: '#DEFA17' }],
+        ['statusbar icon without a color over a colored task icon', { icon: { id: 'tools', color: 'task.icon' }, statusBar: { icon: { id: 'beaker' } } }, { defaultColor: '#DEFA17' }],
+        ['statusbar color', { icon: { id: 'tools', color: 'task.icon' }, statusBar: { color: '#FF0000' } }, { defaultColor: '#DEFA17' }],
+        ['default color only', {}, { defaultColor: '#DEFA17' }],
+        ['no color at all', {}, { defaultColor: '' }],
+      ];
+      for (const [what, extra, settings] of cases) {
+        const without = singleItem(extra, { settings });
+        const withTag = singleItem({ ...extra, commentIcon: COMMENT_ICON }, { settings });
+        assert.equal(withTag.color, without.color, what);
+      }
+    });
+
+    it('gives the same item color with and without the comment icon while running', () => {
+      const extra: EntryExtra = { icon: { id: 'tools', color: 'task.icon' }, statusBar: { running: { label: 'x' } } };
+      const settings = { defaultColor: '#DEFA17' };
+      assert.equal(runningItem({ ...extra, commentIcon: COMMENT_ICON }, { settings }).color, runningItem(extra, { settings }).color);
+    });
+
+    it('uses the comment detail over options.statusbar.detail and the task detail', () => {
+      assert.equal(singleItem({ commentDetail: 'comment detail', detail: 'task detail', statusBar: { detail: 'bar detail' } }).detail, 'comment detail');
+    });
+
+    it('uses the comment detail over the task detail', () => {
+      assert.equal(singleItem({ commentDetail: 'comment detail', detail: 'task detail' }).detail, 'comment detail');
+    });
+
+    it('uses the comment detail when no other detail is set', () => {
+      assert.equal(singleItem({ commentDetail: 'comment detail' }).detail, 'comment detail');
+    });
+
+    it('keeps the comment detail while the task runs', () => {
+      assert.equal(runningItem({ commentDetail: 'comment detail', statusBar: { detail: 'bar detail' } }).detail, 'comment detail');
+    });
+
+    it('leaves the name to options.statusbar.label when the task has a comment icon and detail', () => {
+      assert.equal(singleItem({ commentIcon: COMMENT_ICON, commentDetail: 'comment detail', statusBar: { label: 'bar label' } }).name, 'bar label');
+    });
+
+    it('leaves the name to the pin name when the task has a comment icon and detail', () => {
+      const item = singleItem({ commentIcon: COMMENT_ICON, commentDetail: 'comment detail', statusBar: { label: 'bar label' }, pinComment: { ...PIN, name: 'pin name' } });
+      assert.equal(item.name, 'pin name');
+    });
+
+    it('does not pin a task that has only a comment icon and detail', () => {
+      assert.equal(singleItem({ commentIcon: COMMENT_ICON, commentDetail: 'comment detail' }).pinned, false);
+    });
+
+    it('shows the comment icon and detail on the task button', () => {
+      const entry = makeEntry(A, 'task', 0, { pinComment: PIN, commentIcon: COMMENT_ICON, commentDetail: 'comment detail', detail: 'task detail' });
+      const [button] = buildView(makeInput({ entries: [entry] })).buttons;
+      assert.equal(button?.icon?.id, 'rocket');
+      assert.equal(button?.detail, 'comment detail');
+    });
+  });
+
   describe('colors', () => {
     it('uses options.statusbar.color first', () => {
       assert.equal(singleItem({ icon: { id: 'tools', color: 'icon.color' }, statusBar: { color: '#FF0000' } }, { settings: { defaultColor: '#DEFA17' } }).color, '#FF0000');

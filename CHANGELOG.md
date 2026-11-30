@@ -12,6 +12,16 @@ All notable changes to Task Bar are listed here, newest first.
 
 ## Unreleased
 - README: a table of contents.
+- Fix: a running task whose icon id already ends with `~spin`, like `"icon": { "id": "sync~spin" }`, got a second `~spin` while running, so VS Code couldn't draw the icon.
+- New comment tags `// @tasks.icon=<id>` and `// @tasks.detail=<text>`, next to `// @tasks.pin`. They set the icon and the detail of a task from a comment. They work without a pin. The icon is written as `tools`, `$(tools)` or `tools~spin`.
+- Tags form a stack: line comments directly above a task, or directly above another tag of the stack, in any order. A blank line or a plain comment inside the stack breaks it, and the tags above the break are ignored with a warning. A plain comment above the whole stack is fine.
+- New icon chain: `options.statusbar.running.icon`, then `@tasks.icon`, then `options.statusbar.icon`, then the task's `icon`. A comment icon keeps the color of the icon it replaces, so the button color doesn't change when you add the tag.
+- New detail chain for the list row, the hover and the button tooltip: `@tasks.detail`, then `options.statusbar.detail`, then the task's `detail`.
+- Unknown tags, like `@tasks.icn` or `@tasks.pinned`, now log a warning that names the known tags. Before, `@tasks.pinned` was skipped without one.
+- Every line comment that starts with `@tasks.` is now a tag line. A value written without `=`, like `// @tasks.pin foo` or `// @tasks.icon:tools`, logs a warning that says to add it. Before, `// @tasks.pin foo` was a plain comment. A broken tag line doesn't break the stack, so the tags around it still apply.
+- Behavior change: when a tag repeats in one stack, the first valid one is kept and the later ones log a warning. A broken line doesn't count, so a corrected line below it applies. For two stacked `@tasks.pin` lines the upper one now applies. Before, the lower one did.
+- Pin comment warnings are reworded to start with the tag, like `@tasks.pin ignored: it must be on the line directly above a task`. The block comment warning now covers all three tags.
+- README: new Comment tags and Choosing an icon sections, with links to the VS Code icon listing and the codicon browser. The agents guide uses the tags.
 
 ## 0.2.0
 - A hover over the main item always shows the task list above it.

@@ -157,6 +157,13 @@ describe('ui hover', () => {
       assert.ok(buildHoverMarkdown(v).value.includes('$(beaker~spin)'));
     });
 
+    it('spins an icon that already ends with ~spin only once while running', () => {
+      const v = view({ groups: [group(ALPHA, [], [item('build', { icon: { id: 'tools~spin' }, running: true })])] });
+      const markdown = buildHoverMarkdown(v).value;
+      assert.ok(markdown.includes('$(tools~spin)'));
+      assert.ok(!markdown.includes('~spin~spin'));
+    });
+
     it('shows a sync spinner for a running task without an icon', () => {
       const v = view({ groups: [group(ALPHA, [], [item('build', { running: true })])] });
       assert.ok(buildHoverMarkdown(v).value.includes('$(sync~spin)'));

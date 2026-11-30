@@ -1,8 +1,8 @@
 // Pure text helpers for the UI. No `vscode` import, so unit tests can use them too.
-import type { TaskGroup, TaskItem, TaskView } from '../model';
+import { ICON_ID_PATTERN, type TaskGroup, type TaskItem, type TaskView } from '../model';
 
-/** Codicon syntax in a label: `$(id)` or `$(id~spin)`. Lowercase only, like VS Code's own labels. */
-const ICON_SYNTAX = /\$\([a-z0-9-]+(?:~spin)?\)/g;
+/** Codicon syntax in a label: `$(id)` or `$(id~spin)`. */
+const ICON_SYNTAX = new RegExp(`\\$\\(${ICON_ID_PATTERN}\\)`, 'g');
 
 /** Any `$(...)` icon VS Code would render, including other modifiers. Used to strip names. */
 const ANY_ICON_SYNTAX = /\$\([a-z0-9-]+(?:~[a-z0-9-]+)?\)\s*/g;
@@ -22,7 +22,8 @@ export const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open i
 /** The codicon id of a task: its icon, spinning while it runs. A running task without an icon gets `sync~spin`. */
 export function rowIconId(item: TaskItem): string | undefined {
   if (item.icon) {
-    return item.running ? `${item.icon.id}~spin` : item.icon.id;
+    // An id like `sync~spin` already spins, and a second `~spin` would stop VS Code from drawing it.
+    return item.running && !item.icon.id.endsWith('~spin') ? `${item.icon.id}~spin` : item.icon.id;
   }
   return item.running ? 'sync~spin' : undefined;
 }

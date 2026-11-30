@@ -239,15 +239,27 @@ describe('fixture files', () => {
 
     it('puts each label position on the "label" property', () => {
       const result = parseWorkspaceFixture();
-      assert.deepEqual(entryByLabel(result.entries, 'workspace hello').labelPosition, { line: 11, character: 8 });
-      assert.deepEqual(entryByLabel(result.entries, 'workspace other').labelPosition, { line: 17, character: 8 });
+      assert.deepEqual(entryByLabel(result.entries, 'workspace hello').labelPosition, { line: 14, character: 8 });
+      assert.deepEqual(entryByLabel(result.entries, 'workspace other').labelPosition, { line: 20, character: 8 });
     });
 
     it('reads the named pin of workspace hello', () => {
       assert.deepEqual(defined(entryByLabel(parseWorkspaceFixture().entries, 'workspace hello').pinComment), {
         name: 'ws hello',
-        position: { line: 9, character: 6 },
+        position: { line: 12, character: 6 },
       });
+    });
+
+    it('reads the comment icon and detail stacked above the pin of workspace hello', () => {
+      const entry = entryByLabel(parseWorkspaceFixture().entries, 'workspace hello');
+      assert.deepEqual(defined(entry.commentIcon), { id: 'rocket' });
+      assert.equal(entry.commentDetail, 'Says hello from the workspace file');
+    });
+
+    it('gives workspace other no comment icon and no comment detail', () => {
+      const entry = entryByLabel(parseWorkspaceFixture().entries, 'workspace other');
+      assert.equal(entry.commentIcon, undefined);
+      assert.equal(entry.commentDetail, undefined);
     });
 
     it('reads workspace other without a pin and with its detail', () => {
@@ -293,6 +305,18 @@ describe('fixture files', () => {
       assert.equal(byLabel.get('lint')?.color, '#22C1D6');
       assert.equal(byLabel.get('deploy')?.color, '#FF0000');
       assert.equal(byLabel.get('deploy')?.backgroundColor, 'statusBarItem.warningBackground');
+    });
+
+    it('shows ws hello with its comment icon and detail, in the list and on its button', () => {
+      const view = buildView(makeInput({ folders, entries: allEntries() }));
+      const row = view.groups[2]?.pinned.find((i) => i.entry.label === 'workspace hello');
+      const button = view.buttons.find((i) => i.entry.label === 'workspace hello');
+      for (const item of [row, button]) {
+        assert.ok(item);
+        assert.equal(item.name, 'ws hello');
+        assert.deepEqual(defined(item.icon), { id: 'rocket' });
+        assert.equal(item.detail, 'Says hello from the workspace file');
+      }
     });
 
     it('applies the running overrides of watch', () => {

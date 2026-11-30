@@ -18,6 +18,9 @@ export function taskId(folderKey: string, label: string): string {
   return `${folderKey}|${label}`;
 }
 
+/** A codicon id with an optional `~spin`, as VS Code draws it in `$(id)`. Lowercase only, like VS Code's own labels. */
+export const ICON_ID_PATTERN = '[a-z0-9-]+(?:~spin)?';
+
 /** A task icon as written in tasks.json: `{ "id": "beaker", "color": "terminal.ansiGreen" }`. */
 export interface TaskIcon {
   id: string;
@@ -57,7 +60,10 @@ export interface Position {
   character: number;
 }
 
-/** A `// @tasks.pin` or `// @tasks.pin=<name>` comment on the line right above a task object. */
+/**
+ * A `// @tasks.pin` or `// @tasks.pin=<name>` comment right above a task object. It may stand in a stack of
+ * comment tags with `// @tasks.icon=<id>` and `// @tasks.detail=<text>`, one tag per line.
+ */
 export interface PinComment {
   /** The `<name>` part, trimmed. Undefined for a bare `// @tasks.pin` or an empty name. */
   name?: string;
@@ -98,6 +104,10 @@ export interface TaskEntry {
   hidden: boolean;
   statusBar: StatusBarOptions;
   pinComment?: PinComment;
+  /** `// @tasks.icon=<id>` above the task. Beats `options.statusbar.icon` and `icon`, but not `running.icon`. */
+  commentIcon?: TaskIcon;
+  /** `// @tasks.detail=<text>` above the task. Beats `options.statusbar.detail` and `detail`. */
+  commentDetail?: string;
 }
 
 export interface ParseWarning {
@@ -108,7 +118,7 @@ export interface ParseWarning {
 export interface ParseResult {
   /** In file order, duplicates of an earlier label in the same file dropped. */
   entries: TaskEntry[];
-  /** Parse errors, duplicate labels, tasks without a label, pin comments not above a task. */
+  /** Parse errors, duplicate labels, tasks without a label, comment tags that are misplaced or invalid. */
   warnings: ParseWarning[];
 }
 
@@ -179,9 +189,12 @@ export interface TaskItem {
   entry: TaskEntry;
   /** Running: `running.label`, else pin name, else `options.statusbar.label`, else `label`. May contain `$(icon)`. */
   name: string;
-  /** Running: `running.icon`, else `options.statusbar.icon`, else the task's `icon`. */
+  /**
+   * Running: `running.icon`, else `// @tasks.icon`, else `options.statusbar.icon`, else the task's `icon`.
+   * A comment icon keeps the color of the icon it replaces.
+   */
   icon?: TaskIcon;
-  /** `options.statusbar.detail`, else the task's `detail`. Row description and button tooltip. */
+  /** `// @tasks.detail`, else `options.statusbar.detail`, else the task's `detail`. Row description and button tooltip. */
   detail?: string;
   pinned: boolean;
   /** `comment` wins when a task is pinned both ways. */
