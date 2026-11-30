@@ -2,7 +2,7 @@
   "name": "vscode-task-bar",
   "displayName": "Task Bar",
   "description": "Puts the tasks of every project in the workspace into the status bar: one item with a grouped task list, plus a button for each pinned task.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "virtualvfix",
   "author": "Mr.ToxFox",
   "license": "MIT",

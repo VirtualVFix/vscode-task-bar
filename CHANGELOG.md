@@ -10,7 +10,7 @@ All notable changes to Task Bar are listed here, newest first.
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
-## Unreleased
+## 0.3.0
 - README: a table of contents.
 - Fix: a running task whose icon id already ends with `~spin`, like `"icon": { "id": "sync~spin" }`, got a second `~spin` while running, so VS Code couldn't draw the icon.
 - New comment tags `// @tasks.icon=<id>` and `// @tasks.detail=<text>`, next to `// @tasks.pin`. They set the icon and the detail of a task from a comment. They work without a pin. The icon is written as `tools`, `$(tools)` or `tools~spin`.
