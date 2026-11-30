@@ -10,6 +10,9 @@ All notable changes to Task Bar are listed here, newest first.
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
+## Unreleased
+- README: a table of contents.
+
 ## 0.2.0
 - A hover over the main item always shows the task list above it.
 - New setting `taskBar.list.openOnClick`. `statusBar` (default) makes a click, or Enter on the focused item, expand the same list above the item. It stays open until Escape or a click elsewhere, and Tab moves through its links. `quickPick` opens the QuickPick at the top, as before.

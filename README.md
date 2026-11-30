@@ -22,6 +22,34 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 
+## Contents
+- [Install](#install)
+- [What it does](#what-it-does)
+  - [How it differs from Tasks](#how-it-differs-from-tasks)
+- [The task list](#the-task-list)
+  - [Row actions](#row-actions)
+  - [Opening the list](#opening-the-list)
+  - [Scope](#scope)
+  - [Sorting](#sorting)
+- [Pinning](#pinning)
+  - [Pin from the list](#pin-from-the-list)
+  - [Pin with a comment](#pin-with-a-comment)
+- [Status bar buttons](#status-bar-buttons)
+  - [Text and icon](#text-and-icon)
+  - [Colors](#colors)
+  - [Buttons that follow the active file](#buttons-that-follow-the-active-file)
+  - [Limit](#limit)
+- [Options in tasks.json](#options-in-tasksjson)
+  - [File-level options and platform blocks](#file-level-options-and-platform-blocks)
+- [Settings](#settings)
+- [Commands](#commands)
+  - [Keybindings](#keybindings)
+- [Moving from Tasks](#moving-from-tasks)
+- [Output channel](#output-channel)
+- [For AI agents](#for-ai-agents)
+- [VS Code tasks](#vs-code-tasks)
+- [Limits](#limits)
+
 ## Install
 Task Bar needs VS Code 1.81 or newer and a trusted workspace. Install it from the `.vsix` file:
 
