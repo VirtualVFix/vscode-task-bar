@@ -10,6 +10,9 @@ All notable changes to Task Bar are listed here, newest first.
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
+## Unreleased
+- README: an "AI agents: supported" badge that links to the agents guide.
+
 ## 0.3.1
 - README: the table of contents no longer links to "VS Code tasks", a heading that exists only inside the `AGENTS.md` example.
 - The agents guide now starts with four scenarios for coding agents: learn the project's commands from its tasks, add a task the user will want, keep tasks working after a rename or move, and hand a long process to the user. The README's For AI agents section lists them, and its `AGENTS.md` snippet now also tells the agent to read the guide before it builds, tests or runs anything.

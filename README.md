@@ -4,6 +4,7 @@
 [![Language](https://img.shields.io/badge/language-TypeScript-3178C6?logo=typescript&logoColor=white)](https://github.com/VirtualVFix/vscode-task-bar)
 [![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.81.0-007ACC)](https://code.visualstudio.com/)
 [![License](https://img.shields.io/github/license/VirtualVFix/vscode-task-bar)](LICENSE)
+[![AI agents](https://img.shields.io/badge/AI%20agents-supported-3FB950)](docs/agents-task-bar.md)
 
 **Project files**:
 
