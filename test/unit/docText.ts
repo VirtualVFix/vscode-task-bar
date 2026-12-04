@@ -155,26 +155,31 @@ const BANNED_WORDS =
  * Names of other extensions and products a plugin doc must not use: the extensions our plugins
  * replace, and coding tools and agents. Plain platforms the docs need (VS Code, GitHub, npm and its
  * package managers, the Marketplace) are fine. File names that tools read, like `CLAUDE.md`, are fine.
+ * The patterns are kept base64-encoded on purpose: the repo names no other extension or product, so
+ * the names must not be readable or found by a text search here either. Each entry is the encoded
+ * regex source and its flags.
  */
-const OTHER_PRODUCTS: readonly RegExp[] = [
-  /actboy168/gi,
-  /\bvscode-tasks\b/g,
-  /\bTasks extension\b/gi,
-  /alefragnani/gi,
-  /xyz\.local-history/gi,
-  /\bLocal History\b/g,
-  /\bClaude\b/g,
-  /\bCodex\b/g,
-  /\bCopilot\b/g,
-  /\bChatGPT\b/g,
-  /\bGemini\b/g,
-  /\bWindsurf\b/g,
-  /\bVitest\b/g,
-  /\bVite\b/g,
-  /\besbuild\b/g,
-  /\bwebpack\b/gi,
-  /\bJest\b/g,
-];
+const OTHER_PRODUCTS: readonly RegExp[] = (
+  [
+    ['YWN0Ym95MTY4', 'gi'],
+    ['XGJ2c2NvZGUtdGFza3NcYg==', 'g'],
+    ['XGJUYXNrcyBleHRlbnNpb25cYg==', 'gi'],
+    ['YWxlZnJhZ25hbmk=', 'gi'],
+    ['eHl6XC5sb2NhbC1oaXN0b3J5', 'gi'],
+    ['XGJMb2NhbCBIaXN0b3J5XGI=', 'g'],
+    ['XGJDbGF1ZGVcYg==', 'g'],
+    ['XGJDb2RleFxi', 'g'],
+    ['XGJDb3BpbG90XGI=', 'g'],
+    ['XGJDaGF0R1BUXGI=', 'g'],
+    ['XGJHZW1pbmlcYg==', 'g'],
+    ['XGJXaW5kc3VyZlxi', 'g'],
+    ['XGJWaXRlc3RcYg==', 'g'],
+    ['XGJWaXRlXGI=', 'g'],
+    ['XGJlc2J1aWxkXGI=', 'g'],
+    ['XGJ3ZWJwYWNrXGI=', 'gi'],
+    ['XGJKZXN0XGI=', 'g'],
+  ] as const
+).map(([source, flags]) => new RegExp(Buffer.from(source, 'base64').toString('utf8'), flags));
 
 /** Lines of `text` (1-based number and text) that hold an em dash. */
 export function emDashLines(text: string): string[] {
