@@ -8,7 +8,7 @@
 **Project files**:
 
 > [CHANGELOG.md](CHANGELOG.md): what changed in each version
-> [docs/agents-task-bar.md](docs/agents-task-bar.md): how AI agents should write tasks.json for Task Bar
+> [docs/agents-task-bar.md](docs/agents-task-bar.md): how AI agents use your tasks and write tasks.json for Task Bar
 > [docs/release-task-bar.md](docs/release-task-bar.md): CI, version bumps and releases
 > [LICENSE](LICENSE): MIT license
 
@@ -531,17 +531,25 @@ Task Bar writes to the Task Bar channel in the Output panel. It logs:
 These warnings show once until you run `Task Bar: Refresh Tasks`. Two kinds repeat on every try: a task that can't run (VS Code has no task with its name, or it fails to start) logs a warning and shows a notification, and a command argument that matches no task logs a warning.
 
 ## For AI agents
-[docs/agents-task-bar.md](docs/agents-task-bar.md) tells coding agents (Claude Code, Codex, Copilot and others) how to write `tasks.json` for Task Bar: short labels, a one-line detail on every task, icons, which tasks to pin and how, the `@tasks.pin`, `@tasks.icon` and `@tasks.detail` comment tags, warning colors for risky tasks, and hidden helper tasks.
+[docs/agents-task-bar.md](docs/agents-task-bar.md) tells coding agents (Claude Code, Codex, Copilot and others) how to work with your tasks. It starts with four scenarios:
+
+- Learn the project's commands: before it builds, tests or runs anything, the agent reads your tasks and runs the commands they run.
+- Add a task you will want: after it adds a script, a test setup or a dev server, the agent adds a task with a label, a detail and an icon. It pins one only when you ask.
+- Keep tasks working: when it renames a script, moves a file or changes a port, the agent updates the tasks that use them and keeps labels stable.
+- Hand a long process to you: the agent asks you to start a dev server or watcher from its Task Bar button or list entry, and doesn't run it in its own shell.
+
+The rest of the guide tells the agent how to write `tasks.json` for Task Bar: short labels, a one-line detail on every task, icons, which tasks to pin and how, the `@tasks.pin`, `@tasks.icon` and `@tasks.detail` comment tags, warning colors for risky tasks, and hidden helper tasks.
 
 An agent reads it when your project points to it. Add this to your project's `AGENTS.md` or `CLAUDE.md`:
 
 ```md
 ## VS Code tasks
-When you add or edit tasks in `.vscode/tasks.json`, follow
+Before you build, test or run anything, and when you add or edit tasks in
+`.vscode/tasks.json`, follow
 https://github.com/VirtualVFix/vscode-task-bar/blob/main/docs/agents-task-bar.md
 ```
 
-Agents that can't fetch web pages need the text itself: copy the guide's Rules, Icons and Checklist sections into the same file instead.
+Agents that can't fetch web pages need the text itself: copy the guide's Scenarios, Rules, Icons and Checklist sections into the same file instead.
 
 ## Limits
 Most of these come from what VS Code lets an extension do.

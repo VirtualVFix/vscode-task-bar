@@ -3,13 +3,56 @@
 
 > [README.md](../README.md): every Task Bar feature, setting and limit
 
-Instructions for AI coding agents that add or edit VS Code tasks in a project whose users run the Task Bar extension (`virtualvfix.vscode-task-bar`). Task Bar reads `.vscode/tasks.json` and the `tasks` section of `.code-workspace` files, shows the tasks in a list from the status bar, and gives pinned tasks a status bar button. Follow these rules so the tasks read well there. Everything here is plain `tasks.json`, so VS Code's own Run Task keeps working. The comment tags are read by Task Bar only: VS Code ignores them, and its Run Task picker and terminal tabs use the `detail` and `icon` properties.
+Instructions for AI coding agents that work in a project whose users run the Task Bar extension (`virtualvfix.vscode-task-bar`). Task Bar reads `.vscode/tasks.json` and the `tasks` section of `.code-workspace` files, shows the tasks in a list from the status bar, and gives pinned tasks a status bar button. The guide covers when to use the user's tasks, in four scenarios, and how to write tasks that read well there. Everything here is plain `tasks.json`, so VS Code's own Run Task keeps working. The comment tags are read by Task Bar only: VS Code ignores them, and its Run Task picker and terminal tabs use the `detail` and `icon` properties.
 
 ## Links
 - [Tasks in VS Code](https://code.visualstudio.com/docs/editor/tasks)
 - [Icons in labels, icon listing](https://code.visualstudio.com/api/references/icons-in-labels#icon-listing)
 - [Codicon browser](https://microsoft.github.io/vscode-codicons/dist/codicon.html)
 - [Theme color IDs](https://code.visualstudio.com/api/references/theme-color)
+
+## Scenarios
+The user's tasks are the commands they really run. Four situations call for them. Each one names the files it reads or writes. Task Bar has no API for agents: everything goes through `tasks.json`.
+
+### Learn the project's commands
+Use this before you build, test or run anything. The user's tasks show the commands, arguments and folders they use, so you don't have to guess them from `package.json` or a README.
+
+1. Open `.vscode/tasks.json` in each workspace folder. When the project has a `.code-workspace` file, open its `tasks` section too. Task Bar lists those under a group called Workspace. A script with no task can still be in use, because the user may run it as a task VS Code detects by itself or as a user-level task. Neither is in these files, and Task Bar doesn't list them.
+2. Find the task for your job. Read its `label`, and its `@tasks.detail` tag or `detail` property. A task whose `group` is `{ "kind": "build", "isDefault": true }`, or `"test"` in place of `"build"`, is what VS Code's Run Build Task and Run Test Task run, so it's the default build or test command.
+3. Read what it runs. A `shell` or `process` task has a `command` and `args`. An `npm` task has a `script`, which runs in the folder `path` names, or in the workspace folder when there is no `path`. It runs with the package manager that VS Code's `npm.packageManager` setting picks (default `auto`, which goes by the lock file), so the command may be `pnpm run test` or `yarn test`, not `npm run test`. A `windows`, `osx` or `linux` block overrides `command`, `args` or `options` on that system, so read the block for the system you run on.
+4. Read where it runs. `options.cwd` is the folder, and it may use variables such as `${workspaceFolder}`. With no `options.cwd`, a task in a folder's `tasks.json` runs in that workspace folder. `options.env` sets environment variables for the run.
+5. Follow `dependsOn`. It lists the tasks that run first, by label. `dependsOrder` says whether they run in parallel or in sequence, and defaults to parallel. A task with `dependsOn` and no `command` only runs its dependencies.
+6. Read `problemMatcher`, such as `$tsc`. It tells you how VS Code reads errors from the output, so you know what output the user expects.
+7. Prefer the pinned tasks, the ones with a `// @tasks.pin` tag. They're the tasks the user runs every day. Pins made from the Task Bar UI (the list or `Task Bar: Pin Task...`) live in VS Code's workspace storage, not in the project's files, so you can't see them. A task with no pin tag can still be used daily.
+8. Run the same command the task runs, with the same arguments and folder, instead of a guess. When you ask the user to run something, name the task by its label.
+
+### Add a task the user will want
+Use this after you add a script, a test setup or a dev server. A task puts the command where the user, and the next agent, can find and run it.
+
+1. Check that no task already does the job.
+2. Add the task to the `tasks` array of `.vscode/tasks.json` in the folder it belongs to. Give it a short `label` (Rule 2), the `type`, and the `command` or `script` you used yourself. Create the file with `"version": "2.0.0"` when it is missing.
+3. Write the `@tasks.detail` and `@tasks.icon` tags above it, as Rules 3, 4, 7 and 8 say. Take the icon from the Icons table.
+4. Don't pin it. Add `// @tasks.pin` only when the user asks for a button, and then follow Rules 5 and 6.
+5. Leave every other task and tag line where it is (Rule 16).
+6. Say in your reply which task you added, by its label.
+
+### Keep tasks working
+Use this when you rename a script, move a file or change a port. A task that points to the old name, path or port fails or lies, and the user finds out when they click it.
+
+1. Search the task files for the old script name, path or port number.
+2. Update each task that uses it: `command`, `args`, `script`, `path`, `options.cwd`, and a detail that mentions a port.
+3. Keep labels as they are. Rename a task only when the user asks.
+4. When a label must change, update what you can edit: `dependsOn` in other tasks, and `preLaunchTask` and `postDebugTask` in `.vscode/launch.json`.
+5. Tell the user what you can't update. A new label breaks pins made from the Task Bar UI (the list or `Task Bar: Pin Task...`), keybindings in `keybindings.json` that run `taskBar.runTask` or VS Code's own task commands with the label as the argument, and `taskBar.customOrder` entries (Rule 17 keeps you out of that setting).
+6. Watch the pins too. A keybinding that gives `taskBar.runTask` a button number runs whichever button sits at that number. Adding, removing or reordering pinned tasks can shift it, and so can adding any task when `taskBar.statusBar.items` is `all`, or a task with a `filePattern`, whose button comes and goes with the active file. Only the buttons after the change shift. Tell the user when you change the pins.
+
+### Hand a long process to the user
+Use this for a dev server, a watcher or anything else that doesn't exit. In your own shell it blocks you or loses its output. In the user's terminal they can see it and stop it. Task Bar shows a spinner on the task while it runs.
+
+1. Look for a task that starts it in the task files from the first scenario. Such tasks often have `"isBackground": true`.
+2. When one exists, ask the user to start it. Name the button when it is pinned, or the row in the Task Bar list, using its pin name or label.
+3. When none exists, add one as in the second scenario, with `"isBackground": true`. Then offer it to the user in the same way.
+4. Don't start the process in your own shell. Go on with work that doesn't need it, and ask the user to say when it runs.
 
 ## Rules
 1. Give every task a `label`. Task Bar skips tasks without one. Labels must be unique within a file: Task Bar keeps the first task with a label and skips the rest.
@@ -149,3 +192,7 @@ Here `dev`, `build` and `tests` get buttons. `dev server` keeps its `icon` prope
 - Dangerous tasks have a warning background and aren't pinned without the user's say-so.
 - Helper tasks have `"hide": true`.
 - The file is still valid JSON with comments, and no tag line moved.
+- You read the tasks before you guessed a build, test or run command, and you ran the command the task runs.
+- Your reply names each task you added, by its label, and says whether you pinned it.
+- After a rename, a move or a port change, the tasks that use it are updated and their labels are the same. A label that had to change is listed in your reply, with the pins and keybindings the user must fix by hand.
+- No dev server or watcher runs in your own shell. The user knows which task to start.
