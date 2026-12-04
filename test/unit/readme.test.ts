@@ -5,6 +5,8 @@ import * as assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseJsonc } from 'jsonc-parser';
+import { parseTaskFile } from '../../src/core/parse';
+import type { ParseResult, ParseWarning, TaskFileSource } from '../../src/model';
 import { bannedWords, docCodeBlocks, emDashLines, otherProducts, proseBlocks, readDoc, repoRoot, sectionText, sentences } from './docText';
 
 /** The README's text, read fresh for each caller. */
@@ -197,6 +199,8 @@ interface OutputRow {
   message: string;
   level: string;
   repeat: string;
+  /** The When cell, or '' when the table has no such column. */
+  when: string;
 }
 
 /** The rows of the table in `## Output channel` whose header has Message, Level and Repeat columns. */
@@ -211,6 +215,7 @@ function outputTable(): OutputRow[] {
     const message = names.findIndex((n) => /message/i.test(n));
     const level = names.findIndex((n) => /level/i.test(n));
     const repeat = names.findIndex((n) => /repeat/i.test(n));
+    const when = names.findIndex((n) => /when/i.test(n));
     if (message < 0 || level < 0 || repeat < 0) {
       continue;
     }
@@ -220,7 +225,7 @@ function outputTable(): OutputRow[] {
         break;
       }
       const row = cells(line);
-      rows.push({ message: row[message] ?? '', level: row[level] ?? '', repeat: row[repeat] ?? '' });
+      rows.push({ message: row[message] ?? '', level: row[level] ?? '', repeat: row[repeat] ?? '', when: when < 0 ? '' : (row[when] ?? '') });
     }
     return rows;
   }
@@ -244,6 +249,65 @@ function repeatMatches(cell: string, repeat: Repeat): boolean {
 /** Text of `### Warnings` under `## Comment tags`. */
 function commentTagWarnings(): string {
   return sectionText(sectionText(readme(), 'Comment tags'), 'Warnings');
+}
+
+/** Labels of the tasks in the text `partWayFailure` parses. */
+const PART_WAY_LABELS = ['first', 'second', 'third'] as const;
+
+/**
+ * A tasks.json source whose `fileUri` throws from its second read on. The parser reads it once per task it builds,
+ * so the read fails part-way: after the first task, while building the second.
+ */
+function sourceFailingAfterFirstRead(): TaskFileSource {
+  let reads = 0;
+  return {
+    folderKey: 'file:///ws/alpha',
+    kind: 'tasksJson',
+    platform: 'linux',
+    get fileUri(): string {
+      reads++;
+      if (reads > 1) {
+        throw new Error('the source went away');
+      }
+      return 'file:///ws/alpha/.vscode/tasks.json';
+    },
+  };
+}
+
+/** What the parser gives for a valid three-task file whose read fails part-way. */
+function partWayFailure(): ParseResult {
+  const text = JSON.stringify({ version: '2.0.0', tasks: PART_WAY_LABELS.map((label) => ({ label, type: 'shell', command: 'true' })) }, null, 2);
+  return parseTaskFile(text, sourceFailingAfterFirstRead());
+}
+
+/** The parser-failure warning of `result`, failing the test when there is none. */
+function parserFailureWarning(result: ParseResult): ParseWarning {
+  const warning = result.warnings.find((w) => w.message.startsWith('Could not read the task file'));
+  assert.ok(warning, `no parser-failure warning in ${JSON.stringify(result.warnings)}`);
+  return warning;
+}
+
+/** The literal text of a README code span up to its first `<placeholder>`. */
+function literalPrefix(span: string): string {
+  return span.replace(/<[^>]*>[\s\S]*$/, '');
+}
+
+/** The Output channel rows whose message, up to its first placeholder, starts `message`. */
+function rowsFor(message: string): OutputRow[] {
+  return outputTable().filter((row) =>
+    codeSpans(row.message).some((span) => {
+      const prefix = literalPrefix(span);
+      return prefix.trim() !== '' && message.startsWith(prefix);
+    }),
+  );
+}
+
+/** Says a log line has the file name and no line number. */
+const NO_LINE = /\b(no|without( a)?) line( number)?\b|\bfile name only\b|\bonly the file name\b|\bjust the file name\b|\bbut the first\b|\bexcept (for )?the first\b/i;
+
+/** Prose blocks of `## Output channel` outside its tables. */
+function outputProse(): string[] {
+  return proseBlocks(sectionText(readme(), 'Output channel')).filter((block) => !block.startsWith('|'));
 }
 
 describe('README (README.md)', () => {
@@ -301,6 +365,63 @@ describe('README (README.md)', () => {
         sentences(commentTagWarnings()).some((s) => /\bonce\b/i.test(s) && /Refresh Tasks/.test(s)),
         'the Warnings section must say the comment-tag warnings show once until Task Bar: Refresh Tasks',
       );
+    });
+  });
+
+  describe('parser failure row (TB-25)', () => {
+    it('TB-25: a parser failure part-way gives a warning without a line position', () => {
+      assert.equal(parserFailureWarning(partWayFailure()).position, undefined);
+    });
+
+    it('TB-25: a parser failure part-way keeps the tasks read before it', () => {
+      assert.deepEqual(
+        partWayFailure().entries.map((e) => e.label),
+        [PART_WAY_LABELS[0]],
+        'the test source fails on its second fileUri read, so only the first task should be built',
+      );
+    });
+
+    it('TB-25: a parser failure part-way marks the read as incomplete', () => {
+      assert.equal(partWayFailure().complete, false);
+    });
+
+    it('TB-25: the Output channel table has a row for the parser-failure message', () => {
+      const message = parserFailureWarning(partWayFailure()).message;
+      assert.ok(rowsFor(message).length > 0, `no row of the Output channel table has a code span that starts ${JSON.stringify(message)}`);
+    });
+
+    it('TB-25: the parser-failure row says the tasks read before the failure are kept', () => {
+      const result = partWayFailure();
+      assert.ok(result.entries.length > 0, 'precondition: the parser keeps the tasks read before the failure');
+      const whens = rowsFor(parserFailureWarning(result).message).map((row) => row.when);
+      assert.ok(
+        whens.some((when) => /\bbefore\b/i.test(when) && /\b(kept|keeps?)\b/i.test(when) && /\btasks?\b/i.test(when)),
+        `the When cell must say the tasks read before the failure are kept, it says ${JSON.stringify(whens)}`,
+      );
+    });
+
+    it('TB-25: the parser-failure row does not say no tasks are read', () => {
+      const whens = rowsFor(parserFailureWarning(partWayFailure()).message).map((row) => row.when);
+      assert.deepEqual(
+        whens.filter((when) => /\bno tasks (are|were) read\b/i.test(when)),
+        [],
+        'the parser keeps the tasks read before the failure',
+      );
+    });
+
+    it('TB-25: no Output channel rule promises a line number for the parser-failure row', () => {
+      assert.equal(parserFailureWarning(partWayFailure()).position, undefined, 'precondition: the parser failure has no position');
+      const promising = outputProse().filter((block) => /\bfile name\b/i.test(block) && /\bline\b/i.test(block) && !NO_LINE.test(block));
+      assert.deepEqual(promising, [], 'these say a parser line starts with the file name and the line, with no exception for the parser failure');
+    });
+
+    it('TB-25: the README says the parser-failure line has the file name and no line number', () => {
+      const message = parserFailureWarning(partWayFailure()).message;
+      const inRow = rowsFor(message).some((row) => NO_LINE.test(row.when));
+      const inRule = outputProse().some(
+        (block) => NO_LINE.test(block) && /Could not read the task file|\bparser\b|\bfirst row\b|\bbut the first\b|\bexcept (for )?the first\b/i.test(block),
+      );
+      assert.ok(inRow || inRule, 'neither the parser-failure row nor an Output channel rule says that line has no line number');
     });
   });
 

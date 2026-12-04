@@ -127,12 +127,17 @@ export class TaskDispatcher<T> {
       }
       // The folder was dropped on a file event, but the entries reload after a delay: wait for them.
       await Promise.resolve(this.context.settle()).catch(() => undefined);
-      const latest = this.context.entries().find((candidate) => candidate.id === current.id);
-      if (!latest) {
+      const reloaded = this.context.entries().find((candidate) => candidate.id === current.id);
+      if (!reloaded) {
         this.tell(`Can't run "${current.label}": it is no longer in the task files.`);
         return;
       }
-      current = latest;
+      // Ordinary lookup never runs a hidden task, and a retry is no way around that.
+      if (reloaded.hidden) {
+        this.tell(`Can't run "${current.label}": it is hidden in the task files now.`);
+        return;
+      }
+      current = reloaded;
     }
   }
 
@@ -198,7 +203,8 @@ export class TaskDispatcher<T> {
 
   /**
    * Picks the task to run among those with the entry's name. `tasks.json` tasks beat provider tasks. Several left:
-   * the entry's type, then the fields its definition shares with the task's, narrow them. Still not one: ask.
+   * the entry's type, then the fields its definition shares with the task's, narrow them. Still not one, or a definition
+   * that fits none of the type matches: ask.
    */
   private async choose(entry: TaskEntry, named: readonly T[]): Promise<T | undefined> {
     const infos = new Map(named.map((task) => [task, this.host.info(task)]));
@@ -214,8 +220,11 @@ export class TaskDispatcher<T> {
     }
     const definition = entry.definition;
     const byFields = definition ? byType.filter((task) => sharedFieldsEqual(definition, infos.get(task)?.definition ?? {})) : byType;
-    const left = byFields.length > 0 ? byFields : byType;
-    return left.length === 1 ? left[0] : this.host.pick(entry, left);
+    // A definition that agrees with none of the type matches doesn't name one of them: ask rather than guess.
+    if (byFields.length === 0) {
+      return this.host.pick(entry, byType);
+    }
+    return byFields.length === 1 ? byFields[0] : this.host.pick(entry, byFields);
   }
 
   /** Logs a warning and shows it to the user. */

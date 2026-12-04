@@ -733,6 +733,53 @@ describe('parseTaskFile', () => {
       }
     });
 
+    // A save in progress or a hand edit can leave valid JSON that isn't a task file: its tasks may only look gone.
+    it('TB-05 is false when a tasks.json root is an empty array', () => {
+      assert.equal(parse('[]').complete, false);
+    });
+
+    it('TB-05 is false when a tasks.json root is an array of tasks', () => {
+      assert.equal(parse('[{ "label": "a" }]').complete, false);
+    });
+
+    it('TB-05 is false when a tasks.json root is a string', () => {
+      assert.equal(parse('"tasks"').complete, false);
+    });
+
+    it('TB-05 is false when a tasks.json root is a number', () => {
+      assert.equal(parse('42').complete, false);
+    });
+
+    it('TB-05 is false when a tasks.json root is null', () => {
+      assert.equal(parse('null').complete, false);
+    });
+
+    it('TB-05 is false when a tasks.json root is a boolean', () => {
+      for (const text of ['true', 'false']) {
+        assert.equal(parse(text).complete, false, text);
+      }
+    });
+
+    it('TB-05 is false when a non-object tasks.json root has comments around it', () => {
+      assert.equal(parse(lines('// tasks moved', '[', '  /* none yet */', ']', '')).complete, false);
+    });
+
+    it('TB-05 is false when a workspace file root is an array', () => {
+      assert.equal(parseWorkspace('[]').complete, false);
+      assert.equal(parseWorkspace('[{ "folders": [] }]').complete, false);
+    });
+
+    it('TB-05 is false when a workspace file root is a string, a number, a boolean or null', () => {
+      for (const text of ['"fixture"', '42', 'true', 'null']) {
+        assert.equal(parseWorkspace(text).complete, false, text);
+      }
+    });
+
+    it('TB-05 is true for an empty object root in a tasks.json and a workspace file', () => {
+      assert.equal(parse('{}').complete, true);
+      assert.equal(parseWorkspace('{}').complete, true);
+    });
+
     it('is true for a clean workspace file', () => {
       assert.equal(parseWorkspace(workspaceFile({ version: '2.0.0', tasks: [{ label: 'a' }] })).complete, true);
     });

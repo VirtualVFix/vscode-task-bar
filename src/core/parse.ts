@@ -58,7 +58,7 @@ function byPosition(a: ParseWarning, b: ParseWarning): number {
 
 /**
  * The object that has the `tasks` array and the file-level `options`: the root, or `tasks` in a workspace file.
- * `valid` is false when a workspace file's `tasks` is not an object, so its tasks could not be read.
+ * `valid` is false when the root is not an object, or a workspace file's `tasks` is not one, so its tasks could not be read.
  */
 function findHolder(
   root: Node | undefined,
@@ -67,7 +67,8 @@ function findHolder(
   warnings: ParseWarning[],
 ): { holder: Node | undefined; valid: boolean } {
   if (root?.type !== 'object') {
-    return { holder: undefined, valid: true };
+    // A root that is valid JSON but no object (an array, say) holds no tasks, though the file may once have had some.
+    return { holder: undefined, valid: root === undefined };
   }
   if (source.kind === 'tasksJson') {
     return { holder: root, valid: true };

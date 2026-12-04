@@ -107,8 +107,8 @@ Go to Definition and Open the pin comment read a task file that is open with uns
 ### Running tasks
 Run starts the VS Code task with the same name in the same folder. Task Bar asks VS Code for its tasks when you first run one, and again after a task file changes.
 
-- Several tasks with one name: Task Bar prefers the one from `tasks.json`. Then it keeps the tasks with the same `type` and the same values in the fields both sides have, such as `command` and `args`. If more than one is left, a picker titled `Which task should run for "<label>"?` lists them by source, type and the command each one runs. Escape cancels and nothing runs. A single match runs without asking.
-- A task file changes while a run is starting: Task Bar looks the task up again once. If the task is gone from the file, or the file changes again, the run is cancelled with a warning message and a line in the Output channel. Nothing from the old file runs. Run the task again.
+- Several tasks with one name: Task Bar prefers the one from `tasks.json`. Then it keeps the tasks with the same `type` and the same values in the fields both sides have, such as `command` and `args`. If more than one is left, or the task's own definition agrees with none of the tasks of its `type`, a picker titled `Which task should run for "<label>"?` lists them by source, type and the command each one runs. Escape cancels and nothing runs. A single match runs without asking.
+- A task file changes while a run is starting: Task Bar looks the task up again once. If the task is gone from the file, hidden in it now, or the file changes again, the run is cancelled with a warning message and a line in the Output channel. Nothing from the old file runs. Run the task again.
 - No match, or a task that fails to start: a warning message shows and the same text goes to the Output channel.
 
 ### Opening the list
@@ -140,7 +140,7 @@ On a VS Code build without the `workbench.action.showHover` command, `statusBar`
 | `recent` | The task started last comes first. Tasks that never ran follow in file order. Every start counts, also from VS Code's own Run Task |
 | `custom` | The order of `taskBar.customOrder`, then the tasks it doesn't list, in file order |
 
-The start times for `recent` are kept in VS Code's workspace storage. A task that starts before the first load of the task files ends is counted too. Task Bar drops the times of a task that is no longer in its task file, but only after it read that file without problems. While a task file is missing, empty, unreadable or has JSON errors that could hide tasks, its times are kept, so the order is back when the file is. The times of a folder you removed from the workspace are dropped.
+The start times for `recent` are kept in VS Code's workspace storage. A task that starts before the first load of the task files ends is counted too, and so is a task you added that starts while the files reload. Task Bar drops the times of a task that is no longer in its task file, but only after it read that file without problems. While a task file is missing, empty, unreadable, has JSON errors that could hide tasks or has something other than an object at its top level, its times are kept, so the order is back when the file is. The times of a folder you removed from the workspace are dropped.
 
 `taskBar.customOrder` lists real task labels, not the names shown after a pin name or `options.statusbar.label`. It is resource-scoped, so each folder can set its own in its `.vscode/settings.json`. A value in user or workspace settings applies to every folder without its own. The Workspace group uses the user or workspace value.
 
@@ -511,13 +511,13 @@ Task Bar writes to the Task Bar channel in the Output panel. Pick it from the li
 - Once: the message shows one time, then not again until you run `Task Bar: Refresh Tasks`.
 - Every time: the message shows on each occurrence.
 - An error line ends with `: ` and the reason when there is one.
-- The first seven rows come from reading a task file. Their lines start with the file name and the line of the problem.
+- The first seven rows come from reading a task file. Their lines start with the file name and the line of the problem, except the first row: a parser failure has no line, so it shows the file name only.
 - The `Can't run` rows and the `failed to start: <reason>` row also show as a warning message.
 - Problems with comment tags are in the table under Comment tags > Warnings.
 
 | Message | Level | Repeat | When |
 |---------|-------|--------|------|
-| `Could not read the task file: <reason>` | Warning | Once | The parser failed on the text. No tasks are read from it |
+| `Could not read the task file: <reason>` | Warning | Once | The parser failed part-way through the text. The tasks read before the failure are kept |
 | `JSON error: <error>` | Warning | Once | The file has a JSON syntax error |
 | `"tasks" is not an array, so no tasks were read.` | Warning | Once | `tasks` has another type |
 | `"tasks" in a workspace file must be an object, so no tasks were read.` | Warning | Once | A `.code-workspace` file has `tasks` as another type |
@@ -535,6 +535,7 @@ Task Bar writes to the Task Bar channel in the Output panel. Pick it from the li
 | `Can't run "<label>": could not get the VS Code tasks.` | Warning | Every time | VS Code failed to list its tasks |
 | `Can't run "<label>": its task file changed again while the task was starting. Run it again.` | Warning | Every time | See Running tasks |
 | `Can't run "<label>": it is no longer in the task files.` | Warning | Every time | See Running tasks |
+| `Can't run "<label>": it is hidden in the task files now.` | Warning | Every time | The task was hidden in its task file while the run waited for it to reload. See Running tasks |
 | `Task "<label>" in <folder> failed to start: <reason>` | Warning | Every time | VS Code could not start the task |
 | `Task "<label>" in <folder> failed to start` | Error | Every time | The same failure, logged with its reason |
 | `Could not fetch the VS Code tasks` | Error | Every time | VS Code failed to list its tasks |
