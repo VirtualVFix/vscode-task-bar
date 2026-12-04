@@ -6,13 +6,6 @@
 [![License](https://img.shields.io/github/license/VirtualVFix/vscode-task-bar)](LICENSE)
 [![AI agents](https://img.shields.io/badge/AI%20agents-supported-3FB950)](docs/agents-task-bar.md)
 
-**Project files**:
-
-> [CHANGELOG.md](CHANGELOG.md): what changed in each version
-> [docs/agents-task-bar.md](docs/agents-task-bar.md): how AI agents use your tasks and write tasks.json for Task Bar
-> [docs/release-task-bar.md](docs/release-task-bar.md): CI, version bumps and releases
-> [LICENSE](LICENSE): MIT license
-
 Task Bar puts the tasks of every folder in your workspace into the VS Code status bar. One main item opens a grouped task list. Tasks you pin also get a status bar button of their own. It works with one folder and with multi-root workspaces, and it replaces the Tasks extension (`actboy168.tasks`). The `options.statusbar` blocks you wrote for Tasks keep working.
 
 ## Links

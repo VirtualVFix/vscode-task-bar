@@ -11,7 +11,7 @@ All notable changes to Task Bar are listed here, newest first.
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
 ## Unreleased
-- README: an "AI agents: supported" badge that links to the agents guide.
+- README: an "AI agents: supported" badge that links to the agents guide. The Project files list under the badges is gone, since the badges link to the changelog, the license and the guide.
 
 ## 0.3.1
 - README: the table of contents no longer links to "VS Code tasks", a heading that exists only inside the `AGENTS.md` example.
