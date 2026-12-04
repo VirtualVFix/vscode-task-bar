@@ -54,7 +54,6 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 - [Moving from Tasks](#moving-from-tasks)
 - [Output channel](#output-channel)
 - [For AI agents](#for-ai-agents)
-- [VS Code tasks](#vs-code-tasks)
 - [Limits](#limits)
 
 ## Install

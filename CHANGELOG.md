@@ -10,6 +10,9 @@ All notable changes to Task Bar are listed here, newest first.
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 - [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
+## Unreleased
+- README: the table of contents no longer links to "VS Code tasks", a heading that exists only inside the `AGENTS.md` example.
+
 ## 0.3.0
 - README: a table of contents.
 - Fix: a running task whose icon id already ends with `~spin`, like `"icon": { "id": "sync~spin" }`, got a second `~spin` while running, so VS Code couldn't draw the icon.
