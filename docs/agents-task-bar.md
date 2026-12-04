@@ -19,7 +19,7 @@ Use this before you build, test or run anything. The user's tasks show the comma
 
 1. Open `.vscode/tasks.json` in each workspace folder. When the project has a `.code-workspace` file, open its `tasks` section too. Task Bar lists those under a group called Workspace. A script with no task can still be in use, because the user may run it as a task VS Code detects by itself or as a user-level task. Neither is in these files, and Task Bar doesn't list them.
 2. Find the task for your job. Read its `label`, and its `@tasks.detail` tag or `detail` property. A task whose `group` is `{ "kind": "build", "isDefault": true }`, or `"test"` in place of `"build"`, is what VS Code's Run Build Task and Run Test Task run, so it's the default build or test command.
-3. Read what it runs. A `shell` or `process` task has a `command` and `args`. An `npm` task has a `script`, which runs in the folder `path` names, or in the workspace folder when there is no `path`. It runs with the package manager that VS Code's `npm.packageManager` setting picks (default `auto`, which goes by the lock file), so the command may be `pnpm run test` or `yarn test`, not `npm run test`. A `windows`, `osx` or `linux` block overrides `command`, `args` or `options` on that system, so read the block for the system you run on.
+3. Read what it runs. A `shell` or `process` task has a `command` and `args`. An `npm` task has a `script`, which runs in the folder `path` names, or in the workspace folder when there is no `path`. On current VS Code, the `npm.scriptRunner` setting picks the program that runs the script. On VS Code 1.81, the `npm.packageManager` setting does. The setting is read for the task's folder, so `npm.scriptRunner` (or `npm.packageManager` on 1.81) in that folder's `.vscode/settings.json` can differ from the user's. With the default `auto`, the lock file decides, so the command may be `pnpm run test` or `yarn test`, not `npm run test`. A `windows`, `osx` or `linux` block overrides `command`, `args` or `options` on that system, so read the block for the system you run on.
 4. Read where it runs. `options.cwd` is the folder, and it may use variables such as `${workspaceFolder}`. With no `options.cwd`, a task in a folder's `tasks.json` runs in that workspace folder. `options.env` sets environment variables for the run.
 5. Follow `dependsOn`. It lists the tasks that run first, by label. `dependsOrder` says whether they run in parallel or in sequence, and defaults to parallel. A task with `dependsOn` and no `command` only runs its dependencies.
 6. Read `problemMatcher`, such as `$tsc`. It tells you how VS Code reads errors from the output, so you know what output the user expects.
@@ -59,8 +59,8 @@ Use this for a dev server, a watcher or anything else that doesn't exit. In your
 2. Keep labels short and stable: 1 to 3 lowercase words, such as `build`, `dev server`, `test unit`, `db migrate`. Pins made from the UI, keybindings and the `taskBar.customOrder` setting refer to the label, so renaming one silently drops them.
 3. Add a detail to every task that isn't hidden: one short line, at most about 50 characters, no trailing period. Say what the task does or the one fact users need, such as `Dev server on port 5173` or `Run the unit tests once`. Write it as a comment tag, `// @tasks.detail=<text>`, with no quotes: the text is the rest of the line. It shows next to the name in the list and as the button tooltip. A tag beats a `detail` property on the same task. VS Code's own Run Task picker shows only the property, so when a task already has a `detail`, keep it and add no tag.
 4. Add an icon to every task the user runs often. Write it as a comment tag, `// @tasks.icon=<id>`, with an id from the table below. Use lowercase letters, digits and hyphens, and nothing else after the id except an optional `~spin`. When a task already has an `icon` property, keep it and add no tag, because VS Code uses the property for the task's terminal tab. In new tasks, use the `icon` property instead of the tag only when the icon needs a `color`, because the tag has no color. The property needs both `id` and `color`: an `icon` with only a color is ignored. A wrong name, or a name that is new in a later VS Code, shows no icon and no error. To pick an icon that isn't in the table, see the Icons section.
-5. Pin the 2 to 5 tasks the user runs every day, usually the dev server, build and tests. Don't pin one-off or rare tasks. Pinned tasks come first in the list and get a status bar button, and status bar space is small.
-6. Pin with a comment tag, `// @tasks.pin`. Use `// @tasks.pin=<short name>` to give the button a shorter name, at most about 12 characters.
+5. Add a pin only when the user asks for one. Pins belong to the user: they decide which tasks get a button. When they ask, pin the few tasks they name, or the ones they run every day, and don't pin one-off or rare tasks. Pinned tasks come first in the list and get a status bar button, and status bar space is small.
+6. Pin with a comment tag, `// @tasks.pin`. Use `// @tasks.pin=<short name>` to give the button a shorter name, at most about 12 characters. To remove a task's pin, delete its `// @tasks.pin` line from the stack and leave the other tag lines where they are. A pin made from the Task Bar UI isn't in the files, so ask the user to unpin it.
 7. Put the tags of a task in one stack of line comments, each on its own line, directly above the task's opening brace. The tags can be in any order. Nothing may break the stack: no blank line and no plain comment between a tag and the `{`, or between two tags. A plain comment above the whole stack is fine. Use each tag once per task, because a repeat is ignored with a warning.
 8. Spell the tags exactly: `@tasks.pin`, `@tasks.icon` and `@tasks.detail`, all lowercase, with `=` before the value. An unknown tag, such as `@tasks.icn` or `@tasks.pinned`, is ignored with a warning. So is a tag that is misplaced, or has an empty or invalid value. Task Bar writes these warnings to its channel in the Output panel.
 9. Put tasks in the order users want them, most used first. The list keeps the file order by default.
@@ -68,7 +68,7 @@ Use this for a dev server, a watcher or anything else that doesn't exit. In your
 11. Mark dangerous tasks (deploy, production, data reset) with `"backgroundColor": "statusBarItem.warningBackground"` in `options.statusbar`, or `statusBarItem.errorBackground` for the worst. No other background value renders. Don't pin them unless the user asks.
 12. Use color sparingly. `icon.color` (a theme color ID such as `terminal.ansiGreen`) or `options.statusbar.color` (`#RRGGBB` or a theme color ID) colors the whole button text. A comment tag icon takes the color of the icon it replaces, so adding the tag doesn't change the button color. One or two colored buttons stand out, more turn into noise.
 13. For long-running tasks (dev servers, watchers), you may set `options.statusbar.running` to change the label or icon while the task runs, such as `"running": { "label": "dev on" }`. The spinning icon is automatic, so this is optional.
-14. For tasks that only make sense for certain files, set `options.statusbar.filePattern`, a regular expression tested against the active file's full path. The button then shows only while such a file is open. Double each backslash in JSON.
+14. For tasks that only make sense for certain files, set `options.statusbar.filePattern`, a regular expression tested against the active file's full path. The button then shows only while such a file is open. Double each backslash in JSON. To run a task on the active file, give `${file}` its own `args` entry, such as `"command": "npm", "args": ["test", "--", "${file}"]`. Don't write it inside a `command` string: a path with a space would then split into two arguments.
 15. Tasks for the whole multi-root workspace go into the `tasks` section of the `.code-workspace` file. Task Bar lists them in a group called Workspace. The same tags work there.
 16. When you reformat a task file, keep every tag line directly above its task, in one unbroken stack. Don't convert the file to strict JSON: VS Code reads `tasks.json` as JSON with comments.
 17. Don't change `taskBar.*` settings unless the user asks. They belong to the user, not to the task file.
@@ -125,6 +125,7 @@ For any other task, find an id in the [icon listing](https://code.visualstudio.c
       "type": "npm",
       "script": "build",
       "group": "build",
+      "dependsOn": "generate types",
       "problemMatcher": []
     },
     // @tasks.pin=tests
@@ -150,7 +151,8 @@ For any other task, find an id in the [icon listing](https://code.visualstudio.c
     {
       "label": "test current file",
       "type": "shell",
-      "command": "npm test -- ${file}",
+      "command": "npm",
+      "args": ["test", "--", "${file}"],
       "options": {
         "statusbar": { "filePattern": "\\.test\\.ts$" }
       },
@@ -178,14 +180,14 @@ For any other task, find an id in the [icon listing](https://code.visualstudio.c
 }
 ```
 
-Here `dev`, `build` and `tests` get buttons. `dev server` keeps its `icon` property because it needs a color, and takes its detail from a tag. `test current file` sits in the list and gets a button only with `taskBar.statusBar.items` set to `all`, and then only while a `.test.ts` file is open. `generate types` stays hidden because only other tasks use it.
+Here the user asked for buttons on three tasks, so `dev`, `build` and `tests` have them. `dev server` keeps its `icon` property because it needs a color, and takes its detail from a tag. `test current file` sits in the list and gets a button only with `taskBar.statusBar.items` set to `all`, and then only while a `.test.ts` file is open. It passes `${file}` as its own `args` entry, so a path with spaces stays one argument. `generate types` stays hidden because only `build` uses it, through `dependsOn`.
 
 ## Checklist
 **Before you finish**:
 
 - Every task has a unique, short `label`. Every task that isn't hidden has a one-line detail, as a `// @tasks.detail=` tag or a `detail` property it already had.
 - Frequent tasks have a `// @tasks.icon=` tag with an id from the table, or an `icon` property they already had or that needs a color.
-- 2 to 5 tasks are pinned, each with its `// @tasks.pin` tag.
+- A task is pinned only when the user asked for it, with a `// @tasks.pin` tag. A pin you added by mistake is removed by deleting its `// @tasks.pin` line.
 - The tags of each task form one stack directly above its `{`, with no blank line or plain comment inside it, and each tag appears once.
 - Tag names are spelled exactly, in lowercase, and every value is filled in.
 - Button names are at most about 12 characters.

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { COMMANDS } from '../constants';
 import { DEFAULT_SETTINGS, type TaskItem, type TaskView } from '../model';
 import { toBackground, toForeground } from './colors';
+import { buttonFallbackId, buttonItemId, planButtons } from './buttonPlan';
 import { buildHoverMarkdown } from './hover';
 import { buttonAccessibilityLabel, buttonText, displayName, mainAccessibilityLabel, stripIcons } from './text';
 
@@ -11,6 +12,8 @@ export interface PresenterOptions {
   idPrefix?: string;
   /** Whether `SHOW_HOVER_COMMAND` exists in this VS Code. Default `false`. `createUi` sets it from its startup check. */
   canShowHover?: boolean;
+  /** Gets a message for a problem in a task file the hover works around, like an icon id it leaves out. Default: ignored. */
+  warn?: (message: string) => void;
 }
 
 /** VS Code's own command that shows and focuses the hover of the focused element. It is absent in VS Code 1.81.0 and present in 1.148, so `createUi` checks for it at runtime. */
@@ -34,19 +37,19 @@ const MAIN_PRIORITY = 100;
 const ALIGNMENT = vscode.StatusBarAlignment.Left;
 
 /**
- * Creates a status bar item at `priority`, falling back to the id `<id>@<priority>` when needed.
+ * Creates the button of a task at `priority`, falling back to `buttonFallbackId` when needed.
  * Why: the extension host caches the alignment and priority of every id it has seen for the whole session, even after
  * dispose, and priority is read-only. So a button that moved (reorder, new pin, sort change) would come back at its
  * old place under its old id. When VS Code hands back a different priority, the item is made again under an id
  * that carries the priority, which VS Code hasn't seen at that place yet.
  */
-function createItem(id: string, priority: number): vscode.StatusBarItem {
-  const created = vscode.window.createStatusBarItem(id, ALIGNMENT, priority);
+function createItem(prefix: string, taskId: string, priority: number): vscode.StatusBarItem {
+  const created = vscode.window.createStatusBarItem(buttonItemId(prefix, taskId), ALIGNMENT, priority);
   if (created.priority === priority) {
     return created;
   }
   created.dispose();
-  return vscode.window.createStatusBarItem(`${id}@${priority}`, ALIGNMENT, priority);
+  return vscode.window.createStatusBarItem(buttonFallbackId(prefix, taskId, priority), ALIGNMENT, priority);
 }
 
 /** A button and its index in the status bar. A button whose index changes is created again, see `createItem`. */
@@ -57,6 +60,7 @@ interface PlacedButton extends TaskButton {
 /** Renders the main item and the task buttons, updating them in place on each view. */
 export class StatusBarPresenter implements vscode.Disposable {
   private readonly prefix: string;
+  private readonly warn: ((message: string) => void) | undefined;
   private main: vscode.StatusBarItem | undefined;
   private placed: PlacedButton[] = [];
   private canShowHover: boolean;
@@ -65,6 +69,7 @@ export class StatusBarPresenter implements vscode.Disposable {
   constructor(options: PresenterOptions = {}) {
     this.prefix = options.idPrefix ?? 'taskBar';
     this.canShowHover = options.canShowHover ?? false;
+    this.warn = options.warn;
   }
 
   /** The main item, undefined when `statusBar.showMainItem` is off. */
@@ -121,25 +126,22 @@ export class StatusBarPresenter implements vscode.Disposable {
     this.main.text = mainLabel.trim() === '' ? DEFAULT_SETTINGS.mainLabel : mainLabel;
     this.main.color = toForeground(mainColor);
     // A lazy tooltip is proposed API only, so the hover is rebuilt on every view.
-    this.main.tooltip = buildHoverMarkdown(view);
+    this.main.tooltip = buildHoverMarkdown(view, this.warn);
     this.main.accessibilityInformation = { label: mainAccessibilityLabel(view), role: 'button' };
     this.main.show();
   }
 
   /** Keeps buttons whose task stayed at the same index and recreates the rest. */
   private updateButtons(items: readonly TaskItem[]): void {
-    const keep = new Map<string, PlacedButton>();
-    items.forEach((item, index) => {
-      const existing = this.placed.find((button) => button.taskId === item.entry.id);
-      if (existing && existing.index === index) {
-        keep.set(existing.taskId, existing);
-      }
-    });
+    const plan = planButtons(
+      this.placed,
+      items.map((item) => item.entry.id),
+    );
     // Dispose first: a new item must not share its id with one that is still alive.
-    this.placed.filter((button) => keep.get(button.taskId) !== button).forEach((button) => button.item.dispose());
+    plan.dispose.forEach((button) => button.item.dispose());
 
     this.placed = items.map((item, index) => {
-      const button = keep.get(item.entry.id) ?? this.createButton(item, index);
+      const button = plan.keep[index] ?? this.createButton(item, index);
       this.render(button.item, item);
       return button;
     });
@@ -148,7 +150,7 @@ export class StatusBarPresenter implements vscode.Disposable {
   /** Makes the button of a task at its place. Priority is `MAIN_PRIORITY - 1 - index`. The id stays the same for a task. */
   private createButton(item: TaskItem, index: number): PlacedButton {
     const taskId = item.entry.id;
-    const statusItem = createItem(`${this.prefix}.task.${taskId}`, MAIN_PRIORITY - 1 - index);
+    const statusItem = createItem(this.prefix, taskId, MAIN_PRIORITY - 1 - index);
     statusItem.command = { title: 'Run Task', command: COMMANDS.runTask, arguments: [taskId] };
     return { taskId, item: statusItem, index };
   }

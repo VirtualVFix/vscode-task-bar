@@ -9,18 +9,24 @@ import {
   WORKSPACE_FOLDER_KEY,
   WORKSPACE_GROUP_NAME,
   type FolderInfo,
+  type ParseResult,
+  type Position,
   type TaskEntry,
   type TaskView,
   type ViewInput,
 } from '../model';
 import { Debouncer } from './debounce';
+import { findEntryInText } from './entryPosition';
 import { findEntry } from './findEntry';
+import { historyIdsToKeep, isConfirmedRead } from './history';
 import { createLogger } from './logger';
 import { entryIdOfTask } from './matching';
 import { TaskRunner } from './runner';
 import { readSettings } from './settings';
+import { StartBuffer } from './startBuffer';
 import { addPin, readHistory, readPins, recordStart, removePin } from './storedState';
 import { displayName, listTaskFiles, readTaskFile, TASKS_JSON_PATH, type TaskFileLocation } from './taskFiles';
+import { isWorkspaceFileEvent, workspaceFileWatch } from './watchPattern';
 
 /** Creates the services and starts the first load. `core` defaults to section A's functions. */
 export function createServices(
@@ -36,6 +42,8 @@ export function createServices(
   // Task files in listing order, and the entries of each by file key.
   let files: TaskFileLocation[] = [];
   const entriesByKey = new Map<string, TaskEntry[]>();
+  // Whether the last read of each file gave its full task list. Only then may a missing task's history go.
+  const confirmedByKey = new Map<string, boolean>();
   // What the next load must re-read. Files with no cached entries are always read.
   const dirty = new Set<string>();
   let rereadAll = true;
@@ -43,6 +51,7 @@ export function createServices(
   const executions = new Set<vscode.TaskExecution>(vscode.tasks.taskExecutions);
 
   const allEntries = (): TaskEntry[] => files.flatMap((file) => entriesByKey.get(file.key) ?? []);
+  const loadedIds = (): Set<string> => new Set(allEntries().map((entry) => entry.id));
 
   function folderInfos(): FolderInfo[] {
     const folders = files.flatMap((file): FolderInfo[] => (file.folder ? [{ key: file.key, name: file.folder.name, kind: 'folder' }] : []));
@@ -52,9 +61,18 @@ export function createServices(
     return folders;
   }
 
+  /**
+   * Resolves when the entries are current. A file change waits for the debounce to load it: load it now. Otherwise
+   * wait for the load in progress, if any. `queue` never rejects, since `load` doesn't.
+   */
+  function settleEntries(): Promise<void> {
+    return dirty.size > 0 || rereadAll ? loadNow() : queue;
+  }
+
   const runner = new TaskRunner(log, {
     entries: allEntries,
     folderName: (key) => folderInfos().find((folder) => folder.key === key)?.name ?? key,
+    settle: settleEntries,
   });
 
   /** The workspace folder of the active editor, else the first folder. */
@@ -64,24 +82,34 @@ export function createServices(
     return (folder ?? vscode.workspace.workspaceFolders?.[0])?.uri.toString();
   }
 
-  /** Reads and parses one task file. A missing, unreadable or unparsable file gives no entries. */
+  /**
+   * Reads and parses one task file. A missing, unreadable or unparsable file gives no entries.
+   * Notes in `confirmedByKey` whether the read can be trusted to list every task.
+   */
   async function loadFile(file: TaskFileLocation): Promise<TaskEntry[]> {
     const text = await readTaskFile(file.uri, log);
     if (text === undefined) {
+      confirmedByKey.set(file.key, false);
       return [];
     }
     const name = displayName(file.uri);
+    let result: ParseResult | undefined;
     try {
-      const result = core.parseTaskFile(text, file.source);
+      result = core.parseTaskFile(text, file.source);
       for (const warning of result.warnings) {
         const where = warning.position ? `${name}:${warning.position.line + 1}` : name;
         log.warnOnce(`${where}: ${warning.message}`);
       }
-      return result.entries;
     } catch (error) {
       log.error(`Could not parse ${name}`, error);
-      return [];
     }
+    confirmedByKey.set(file.key, isConfirmedRead(text, result));
+    return result?.entries ?? [];
+  }
+
+  /** Keys of the listed files whose last read can't be trusted, so their history stays. */
+  function unconfirmedKeys(): string[] {
+    return files.filter((file) => confirmedByKey.get(file.key) !== true).map((file) => file.key);
   }
 
   /** Ids of the loaded entries that have a running execution. */
@@ -123,12 +151,14 @@ export function createServices(
     emitter.fire(view);
   }
 
-  /** Drops cached entries of files no longer in `files`. */
+  /** Drops what is cached about files no longer in `files`. */
   function forgetRemovedFiles(): void {
     const live = new Set(files.map((file) => file.key));
-    for (const key of [...entriesByKey.keys()]) {
-      if (!live.has(key)) {
-        entriesByKey.delete(key);
+    for (const cache of [entriesByKey, confirmedByKey]) {
+      for (const key of [...cache.keys()]) {
+        if (!live.has(key)) {
+          cache.delete(key);
+        }
       }
     }
   }
@@ -196,21 +226,66 @@ export function createServices(
     for (const file of listTaskFiles()) {
       const pattern = file.folder ? new vscode.RelativePattern(file.folder, TASKS_JSON_PATH) : workspaceFilePattern(file.uri);
       const watcher = vscode.workspace.createFileSystemWatcher(pattern);
-      const onEvent = () => fileChanged(file.key);
+      // The workspace file's watcher sees its whole folder, so only the file itself counts.
+      const onEvent = (uri: vscode.Uri) => {
+        if (file.folder || isWorkspaceFileEvent(uri.toString(), file.uri.toString())) {
+          fileChanged(file.key);
+        }
+      };
       watchers.push(watcher, watcher.onDidChange(onEvent), watcher.onDidCreate(onEvent), watcher.onDidDelete(onEvent));
     }
   }
 
+  // Every history write runs on this chain, so two writes never interleave their read and write.
+  let historyQueue: Promise<void> = Promise.resolve();
+  /** Records a start of task `id`. Keeps the history of loaded tasks and of files whose last read can't be trusted. */
+  function enqueueHistoryWrite(id: string, startedAt: number): Promise<void> {
+    const result = historyQueue.then(async () => {
+      if (disposed) {
+        return;
+      }
+      try {
+        const known = loadedIds();
+        const keep = historyIdsToKeep(Object.keys(readHistory(memento)), known, unconfirmedKeys());
+        await recordStart(memento, id, new Set([...known, ...keep]), startedAt);
+      } catch (error) {
+        // The chain must never reject, or every later write would wait behind it for nothing.
+        log.error('Could not save the task history', error);
+      }
+    });
+    historyQueue = result;
+    return result;
+  }
+
+  // Starts that arrive before the first load ends: the task may not be read yet.
+  const startBuffer = new StartBuffer();
+
+  /** A task started. Records it in the history when it is one of ours, then rebuilds the view. */
   function recordHistory(execution: vscode.TaskExecution): void {
     const id = entryIdOfTask(execution.task);
-    const known = new Set(allEntries().map((entry) => entry.id));
-    if (id === undefined || !known.has(id)) {
+    if (id === undefined) {
       debouncer.schedule();
       return;
     }
-    recordStart(memento, id, known, Date.now())
-      .catch((error: unknown) => log.error('Could not save the task history', error))
-      .finally(() => debouncer.schedule());
+    const startedAt = Date.now();
+    if (startBuffer.hold({ id, startedAt })) {
+      return;
+    }
+    if (!loadedIds().has(id)) {
+      debouncer.schedule();
+      return;
+    }
+    void enqueueHistoryWrite(id, startedAt).finally(() => debouncer.schedule());
+  }
+
+  /** Records the held starts of tasks the first load found, each with the time it started. */
+  async function replayHeldStarts(): Promise<void> {
+    const starts = startBuffer.release(loadedIds());
+    if (starts.length === 0) {
+      return;
+    }
+    await Promise.all(starts.map((start) => enqueueHistoryWrite(start.id, start.startedAt)));
+    debouncer.schedule();
   }
 
   watchTaskFiles();
@@ -237,12 +312,43 @@ export function createServices(
     }),
   ];
 
-  async function openAt(fileUri: string, position: { line: number; character: number }): Promise<void> {
+  async function openAt(fileUri: string, position: Position): Promise<void> {
     const at = new vscode.Position(position.line, position.character);
     try {
       await vscode.window.showTextDocument(vscode.Uri.parse(fileUri), { selection: new vscode.Range(at, at) });
     } catch (error) {
       log.error(`Could not open ${fileUri}`, error);
+    }
+  }
+
+  /**
+   * Opens `entry`'s file at its label or its pin comment. A file that is open with unsaved changes is parsed as
+   * the editor shows it, since the positions read from disk no longer match. When the task, or its pin comment,
+   * isn't in that text, an information message says so and the cursor stays.
+   */
+  async function openEntry(entry: TaskEntry, target: 'label' | 'pinComment'): Promise<void> {
+    const document = vscode.workspace.textDocuments.find((open) => open.uri.toString() === entry.fileUri);
+    const source = files.find((file) => file.key === entry.folderKey)?.source;
+    let current: TaskEntry | undefined = entry;
+    let unsaved = false;
+    if (document?.isDirty && source) {
+      try {
+        current = findEntryInText(document.getText(), source, entry.id, core.parseTaskFile);
+        unsaved = true;
+      } catch (error) {
+        log.error(`Could not parse the unsaved ${displayName(document.uri)}`, error);
+      }
+    }
+    const name = document ? displayName(document.uri) : entry.fileUri;
+    if (!current) {
+      void vscode.window.showInformationMessage(`Task "${entry.label}" is not in the unsaved ${name}.`);
+      return;
+    }
+    const position = target === 'label' ? current.labelPosition : current.pinComment?.position;
+    if (position) {
+      await openAt(entry.fileUri, position);
+    } else if (unsaved) {
+      void vscode.window.showInformationMessage(`Task "${entry.label}" has no pin comment in the unsaved ${name}.`);
     }
   }
 
@@ -252,7 +358,7 @@ export function createServices(
     },
     onDidChangeView: emitter.event,
     log,
-    ready: enqueueLoad(),
+    ready: enqueueLoad().then(replayHeldStarts),
     async refresh() {
       runner.clear();
       log.resetOnce();
@@ -268,12 +374,8 @@ export function createServices(
       );
     },
     run: (entry) => runner.run(entry),
-    goToDefinition: (entry) => openAt(entry.fileUri, entry.labelPosition),
-    async revealPinComment(entry) {
-      if (entry.pinComment) {
-        await openAt(entry.fileUri, entry.pinComment.position);
-      }
-    },
+    goToDefinition: (entry) => openEntry(entry, 'label'),
+    revealPinComment: (entry) => openEntry(entry, 'pinComment'),
     async pin(entry) {
       await addPin(memento, entry.id);
       await loadNow();
@@ -300,8 +402,8 @@ export function createServices(
   return services;
 }
 
-/** Watches one file that may lie outside every workspace folder. */
+/** Watches the folder of the workspace file, which may lie outside every workspace folder. */
 function workspaceFilePattern(file: vscode.Uri): vscode.RelativePattern {
-  const name = file.path.slice(file.path.lastIndexOf('/') + 1);
-  return new vscode.RelativePattern(vscode.Uri.joinPath(file, '..'), name);
+  const watch = workspaceFileWatch(file.path);
+  return new vscode.RelativePattern(file.with({ path: watch.folderPath }), watch.glob);
 }

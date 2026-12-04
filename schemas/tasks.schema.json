@@ -52,8 +52,7 @@
         },
         "hide": {
           "type": "boolean",
-          "default": true,
-          "description": "Hides the task from the Task Bar list and the status bar."
+          "description": "Hides the task from the Task Bar list and the status bar. False when left out."
         },
         "filePattern": {
           "type": "string",

@@ -14,7 +14,7 @@
       {
         "label": "workspace hello",
         "type": "shell",
-        "command": "echo workspace hello",
+        "command": "echo workspace hello; exit 41",
         "problemMatcher": []
       },
       {

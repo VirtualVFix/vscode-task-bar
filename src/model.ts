@@ -1,10 +1,13 @@
 // Shared types for every section. Owned by the manager: ask before changing anything here.
 // No `vscode` import: the core modules and the unit tests use this file too.
 
+/** How a list of tasks is ordered: file order, by label, by last start, or by the user's `taskBar.customOrder`. */
 export type SortMode = 'tasksJson' | 'alphabetical' | 'recent' | 'custom';
+/** Which folders' tasks show: every folder of the window, or only the folder of the active editor. */
 export type Scope = 'all' | 'current';
 /** Where a click on the main item opens the task list. A hover always shows it above the item. */
 export type ClickTarget = 'statusBar' | 'quickPick';
+/** Which tasks get a status bar button: only the pinned ones, or all of them. */
 export type StatusBarItemsMode = 'pinned' | 'all';
 
 /** Folder key of the pseudo-folder that holds the tasks of the `.code-workspace` file. */
@@ -52,6 +55,7 @@ export interface StatusBarOptions extends StatusBarLook {
   running?: StatusBarLook;
 }
 
+/** Where a pin comes from: a `// @tasks.pin` comment in the file, or the user's pin saved in workspace state. */
 export type PinSource = 'comment' | 'state';
 
 /** 0-based, like `vscode.Position`. */
@@ -108,20 +112,27 @@ export interface TaskEntry {
   commentIcon?: TaskIcon;
   /** `// @tasks.detail=<text>` above the task. Beats `options.statusbar.detail` and `detail`. */
   commentDetail?: string;
+  /** The task object as plain JSON, used to tell apart VS Code tasks that share the label. */
+  definition?: Readonly<Record<string, unknown>>;
 }
 
+/** A problem found while reading a task file. It is logged, and the rest of the file is still read. */
 export interface ParseWarning {
   message: string;
   position?: Position;
 }
 
+/** What reading one task file gives: the tasks, and the problems found on the way. */
 export interface ParseResult {
   /** In file order, duplicates of an earlier label in the same file dropped. */
   entries: TaskEntry[];
   /** Parse errors, duplicate labels, tasks without a label, comment tags that are misplaced or invalid. */
   warnings: ParseWarning[];
+  /** False when entries may be missing: JSON syntax errors, a `tasks` value that isn't an array, or a failed read. */
+  complete: boolean;
 }
 
+/** A workspace folder, or the `.code-workspace` file's pseudo-folder, that holds tasks. */
 export interface FolderInfo {
   /** Same as `TaskEntry.folderKey`. */
   key: string;
@@ -130,6 +141,7 @@ export interface FolderInfo {
   kind: 'folder' | 'workspace';
 }
 
+/** The `taskBar.*` settings the core modules read, already validated. */
 export interface Settings {
   scope: Scope;
   /** `taskBar.list.openOnClick`. */
@@ -151,6 +163,7 @@ export interface Settings {
   defaultColor: string;
 }
 
+/** The value of every setting when the user has not changed it. Matches the defaults in `package.json`. */
 export const DEFAULT_SETTINGS: Settings = {
   scope: 'all',
   openOnClick: 'statusBar',
@@ -206,6 +219,7 @@ export interface TaskItem {
   backgroundColor?: string;
 }
 
+/** The tasks of one folder as the list shows them. */
 export interface TaskGroup {
   folder: FolderInfo;
   /** Sorted by `pinnedSort`. */
@@ -227,6 +241,7 @@ export interface TaskView {
   settings: Settings;
 }
 
+/** A view with no tasks, shown before the first load finishes. */
 export function emptyView(settings: Settings = DEFAULT_SETTINGS): TaskView {
   return { groups: [], showGroupHeaders: false, buttons: [], warnings: [], settings };
 }

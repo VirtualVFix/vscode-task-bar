@@ -92,6 +92,12 @@ export class FakeServices implements TaskBarServices {
     this.emitter.fire(next);
   }
 
+  /** Ends a deferred first load: sets the view, fires `onDidChangeView`, then resolves `ready`. */
+  finishLoad(loaded: TaskView): void {
+    this.setView(loaded);
+    this.resolveReady();
+  }
+
   /** Replaces the view without firing `onDidChangeView`, like a first scan that ends before anyone listens. */
   setViewSilently(next: TaskView): void {
     this.current = next;

@@ -19,11 +19,13 @@ const PUNCTUATION = /[!-/:-@[-`{-~]/g;
 /** The tooltip of a pin that a comment in the task file makes. The only way to change it is to open the file. */
 export const COMMENT_PIN_TOOLTIP = 'Pinned by a comment in the task file: open it to unpin';
 
-/** The codicon id of a task: its icon, spinning while it runs. A running task without an icon gets `sync~spin`. */
+/**
+ * The codicon id of a task: its icon, spinning while it runs. A running task without an icon gets `sync~spin`.
+ * An id that has a modifier already, like `sync~spin`, is drawn as written: a second `~spin` would stop VS Code from drawing it.
+ */
 export function rowIconId(item: TaskItem): string | undefined {
   if (item.icon) {
-    // An id like `sync~spin` already spins, and a second `~spin` would stop VS Code from drawing it.
-    return item.running && !item.icon.id.endsWith('~spin') ? `${item.icon.id}~spin` : item.icon.id;
+    return item.running && !item.icon.id.includes('~') ? `${item.icon.id}~spin` : item.icon.id;
   }
   return item.running ? 'sync~spin' : undefined;
 }

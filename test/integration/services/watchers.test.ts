@@ -3,7 +3,7 @@ import { promises as fs, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { taskId, WORKSPACE_FOLDER_KEY } from '../../../src/model';
-import { CHANGE_TIMEOUT_MS, Harness, readText, waitFor, withAddedTask, workspaceFileUri } from './helpers';
+import { CHANGE_TIMEOUT_MS, Harness, readText, sleep, waitFor, withAddedTask, workspaceFileUri } from './helpers';
 
 const FOLDER_TIMEOUT_MS = 8000;
 
@@ -25,6 +25,19 @@ describe('services: workspace file watcher', () => {
     await harness.files.write(file, withAddedTask(await readText(file), 'added to workspace'));
     const addedId = taskId(WORKSPACE_FOLDER_KEY, 'added to workspace');
     await harness.nextInput((input) => input.entries.some((e) => e.id === addedId), 'the workspace task should reach a new view', CHANGE_TIMEOUT_MS, before);
+  });
+
+  it('TB-08: leaves the workspace tasks alone when a similar sibling file is saved', async () => {
+    await harness.startLoaded();
+    const file = workspaceFileUri().fsPath;
+    const sibling = path.join(path.dirname(file), `${path.basename(file, '.code-workspace')}-copy.code-workspace`);
+    const workspaceReads = () => harness.core.parseCalls.filter((call) => call.source.folderKey === WORKSPACE_FOLDER_KEY).length;
+    const before = workspaceReads();
+    await harness.files.write(sibling, withAddedTask(await readText(file), 'only in the sibling'));
+    // Long enough for a watcher event and the debounce.
+    await sleep(1500);
+    assert.equal(workspaceReads(), before, 'a save of a sibling file should not re-read the workspace file');
+    assert.ok(!harness.core.lastInput()?.entries.some((e) => e.label === 'only in the sibling'), 'the sibling task should not show');
   });
 });
 

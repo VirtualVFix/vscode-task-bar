@@ -139,7 +139,7 @@ export function fakeParse(text: string, source: TaskFileSource): ParseResult {
   const array = root ? findNodeAtLocation(root, arrayPath) : undefined;
   const entries: TaskEntry[] = [];
   if (!array || array.type !== 'array') {
-    return { entries, warnings: [] };
+    return { entries, warnings: [], complete: true };
   }
   const lineStarts = lineStartsOf(text);
   const lines = text.split('\n');
@@ -178,7 +178,7 @@ export function fakeParse(text: string, source: TaskFileSource): ParseResult {
     }
     entries.push(entry);
   });
-  return { entries, warnings: [] };
+  return { entries, warnings: [], complete: true };
 }
 
 /** Fake `CoreFunctions`: records every call, and lets a test add tasks, warnings or failures per folder key. */
@@ -197,6 +197,8 @@ export class FakeCore implements CoreFunctions {
   readonly dropFileTasks = new Set<string>();
   /** Folder keys whose parse throws. */
   readonly throwOnParse = new Set<string>();
+  /** Folder keys whose results say `complete: false`, as the parser does when a malformed file may have lost tasks. */
+  readonly incomplete = new Set<string>();
   /** Warnings put into each built view. */
   viewWarnings: string[] = [];
   /** Makes `buildView` throw. */
@@ -229,6 +231,7 @@ export class FakeCore implements CoreFunctions {
       return entry;
     });
     return {
+      complete: parsed.complete && !this.incomplete.has(source.folderKey),
       entries: [...entries, ...extra],
       warnings: [...parsed.warnings, ...(this.extraWarnings.get(source.folderKey) ?? [])],
     };
@@ -270,6 +273,24 @@ export class Stubs {
     this.restores.push(() => {
       target[key] = original;
     });
+  }
+
+  /** Like `replace`, for a property that may be a getter: defines a plain value and puts the old descriptor back. */
+  define<T extends object, K extends keyof T & string>(target: T, key: K, value: T[K]): void {
+    const original = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { value, configurable: true, writable: true, enumerable: original?.enumerable ?? true });
+    this.restores.push(() => {
+      if (original) {
+        Object.defineProperty(target, key, original);
+      } else {
+        Reflect.deleteProperty(target, key);
+      }
+    });
+  }
+
+  /** Runs `restore` with the other restores, last added first. */
+  onRestore(restore: () => void): void {
+    this.restores.push(restore);
   }
 
   restoreAll(): void {
@@ -593,3 +614,118 @@ export class Harness {
   }
 }
 
+/** A MemoryMemento that also records every write, so a test can count them. */
+export class RecordingMemento extends MemoryMemento {
+  /** Every update in order, the value copied through JSON. */
+  readonly writes: { key: string; value: unknown }[] = [];
+
+  override update(key: string, value: unknown): Thenable<void> {
+    this.writes.push({ key, value: value === undefined ? undefined : JSON.parse(JSON.stringify(value)) });
+    return super.update(key, value);
+  }
+}
+
+/**
+ * Replaces `vscode.workspace.fs` for one test with a copy whose `readFile` can hold a read open or fail it.
+ * The real `fs` object is frozen, so the stub swaps the whole object; every other call goes to the real one.
+ */
+export class ReadFileStub {
+  /** URI strings of every `readFile` call, in order. */
+  readonly reads: string[] = [];
+  private readonly gates = new Map<string, { opened: Promise<void>; open: () => void }>();
+  private readonly failures = new Map<string, () => Error>();
+
+  constructor(stubs: Stubs) {
+    const real = vscode.workspace.fs;
+    const fake: vscode.FileSystem = {
+      stat: (uri) => real.stat(uri),
+      readDirectory: (uri) => real.readDirectory(uri),
+      createDirectory: (uri) => real.createDirectory(uri),
+      readFile: (uri) => this.read(real, uri),
+      writeFile: (uri, content) => real.writeFile(uri, content),
+      delete: (uri, options) => real.delete(uri, options),
+      rename: (source, target, options) => real.rename(source, target, options),
+      copy: (source, target, options) => real.copy(source, target, options),
+      isWritableFileSystem: (scheme) => real.isWritableFileSystem(scheme),
+    };
+    stubs.define(vscode.workspace, 'fs', fake);
+    if (vscode.workspace.fs !== fake) {
+      throw new Error('vscode.workspace.fs should be replaceable for the test');
+    }
+    // A test that fails while a read is held must not leave the services' load waiting forever.
+    stubs.onRestore(() => {
+      for (const gate of this.gates.values()) {
+        gate.open();
+      }
+      this.gates.clear();
+      this.failures.clear();
+    });
+  }
+
+  /** Holds every read of `uri` until `release(uri)`. */
+  hold(uri: vscode.Uri): void {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    this.gates.set(uri.toString(), { opened, open });
+  }
+
+  /** Lets the held reads of `uri` go on. */
+  release(uri: vscode.Uri): void {
+    this.gates.get(uri.toString())?.open();
+    this.gates.delete(uri.toString());
+  }
+
+  /** Makes every read of `uri` fail with `error()` until `heal(uri)`. */
+  fail(uri: vscode.Uri, error: () => Error): void {
+    this.failures.set(uri.toString(), error);
+  }
+
+  /** Lets reads of `uri` succeed again. */
+  heal(uri: vscode.Uri): void {
+    this.failures.delete(uri.toString());
+  }
+
+  /** How many times `uri` was read. */
+  readsOf(uri: vscode.Uri): number {
+    return this.reads.filter((read) => read === uri.toString()).length;
+  }
+
+  private async read(real: vscode.FileSystem, uri: vscode.Uri): Promise<Uint8Array> {
+    const key = uri.toString();
+    this.reads.push(key);
+    const gate = this.gates.get(key);
+    if (gate) {
+      await gate.opened;
+    }
+    const failure = this.failures.get(key);
+    if (failure) {
+      throw failure();
+    }
+    return real.readFile(uri);
+  }
+}
+
+/** Replaces `showInformationMessage`, recording the text of every message. */
+export class InfoMessageStub {
+  /** Text of every information message shown. */
+  readonly messages: string[] = [];
+
+  constructor(stubs: Stubs) {
+    stubs.replace(vscode.window, 'showInformationMessage', (message: string, ..._rest: unknown[]) => {
+      this.messages.push(message);
+      return Promise.resolve(undefined);
+    });
+  }
+}
+
+/** Reverts every unsaved file, so closing the editors afterwards never asks to save. */
+export async function revertDirtyDocuments(): Promise<void> {
+  for (const document of vscode.workspace.textDocuments) {
+    if (document.isDirty && !document.isUntitled) {
+      await vscode.window.showTextDocument(document);
+      await vscode.commands.executeCommand('workbench.action.files.revert');
+    }
+  }
+}
