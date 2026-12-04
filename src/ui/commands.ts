@@ -48,6 +48,11 @@ async function unpinOrReveal(services: TaskBarServices, entry: TaskEntry): Promi
   await (isCommentPin(services.view, entry) ? services.revealPinComment(entry) : services.unpin(entry));
 }
 
+/** The task row with this id in the latest view, or undefined when it is gone. */
+function findItem(view: TaskView, id: string): TaskItem | undefined {
+  return allItems(view).find((item) => item.entry.id === id);
+}
+
 /** Asks which task to pin or unpin. Resolves to undefined when the user cancels. */
 async function pickTask(view: TaskView, pinned: boolean, placeHolder: string): Promise<TaskItem | undefined> {
   const choices: TaskChoice[] = view.groups.flatMap((group) =>
@@ -74,6 +79,24 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
   const findByIdOrLabel = (arg: unknown): TaskEntry | undefined =>
     typeof arg === 'string' && arg !== '' ? services.findEntry(arg) : undefined;
 
+  /** Waits for the first load. A failed load counts as settled: the commands still work on what is there. */
+  const settled = async (): Promise<void> => {
+    try {
+      await services.ready;
+    } catch {
+      // The load failure is logged where it happened.
+    }
+  };
+
+  /** The row picked earlier, as the latest view has it. Logs a warning and returns undefined when it is gone. */
+  const latestPicked = (command: string, picked: TaskItem): TaskItem | undefined => {
+    const latest = findItem(services.view, picked.entry.id);
+    if (!latest) {
+      services.log.warn(`${command}: no task for ${describeArg(picked.entry.id)}`);
+    }
+    return latest;
+  };
+
   /** Runs `action` on the task the first argument names, or logs a warning when it names none. */
   const withTask = (
     command: string,
@@ -81,6 +104,7 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
     resolve: (arg: unknown) => TaskEntry | undefined = findByIdOrLabel,
   ): CommandHandler => {
     return async (...args) => {
+      await settled();
       const arg = args[0];
       const entry = resolve(arg);
       if (!entry) {
@@ -97,6 +121,7 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
     },
     [COMMANDS.refresh]: () => services.refresh(),
     [COMMANDS.pinTask]: async () => {
+      await settled();
       const view = services.view;
       const items = allItems(view);
       const total = items.length;
@@ -105,19 +130,22 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
         return;
       }
       const task = await pickTask(view, false, 'Select a task to pin');
-      if (task) {
-        await services.pin(task.entry);
+      const latest = task && latestPicked(COMMANDS.pinTask, task);
+      if (latest) {
+        await services.pin(latest.entry);
       }
     },
     [COMMANDS.unpinTask]: async () => {
+      await settled();
       const view = services.view;
       if (!allItems(view).some((i) => i.pinned)) {
         void vscode.window.showInformationMessage('No pinned tasks.');
         return;
       }
       const task = await pickTask(view, true, 'Select a task to unpin');
-      if (task) {
-        await unpinOrReveal(services, task.entry);
+      const latest = task && latestPicked(COMMANDS.unpinTask, task);
+      if (latest) {
+        await unpinOrReveal(services, latest.entry);
       }
     },
     [COMMANDS.runTask]: withTask(COMMANDS.runTask, (entry) => services.run(entry), (arg) => resolveTaskArg(services, arg)),

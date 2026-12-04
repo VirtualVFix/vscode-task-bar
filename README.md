@@ -21,6 +21,7 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 - [What it does](#what-it-does)
 - [The task list](#the-task-list)
   - [Row actions](#row-actions)
+  - [Running tasks](#running-tasks)
   - [Opening the list](#opening-the-list)
   - [Scope](#scope)
   - [Sorting](#sorting)
@@ -101,6 +102,15 @@ Each row shows the task's icon, its name, and its detail as a description. The i
 
 Row buttons show only on the row under the mouse, and the keyboard can't reach them. Use `Task Bar: Pin Task...` and `Task Bar: Unpin Task...` to pin from the keyboard.
 
+Go to Definition and Open the pin comment read a task file that is open with unsaved changes as the editor shows it, so the cursor lands where the text is now. When the task, or its pin comment, isn't in the unsaved text, the cursor stays and a message says so, like `Task "build" is not in the unsaved tasks.json.`
+
+### Running tasks
+Run starts the VS Code task with the same name in the same folder. Task Bar asks VS Code for its tasks when you first run one, and again after a task file changes.
+
+- Several tasks with one name: Task Bar prefers the one from `tasks.json`. Then it keeps the tasks with the same `type` and the same values in the fields both sides have, such as `command` and `args`. If more than one is left, a picker titled `Which task should run for "<label>"?` lists them by source, type and the command each one runs. Escape cancels and nothing runs. A single match runs without asking.
+- A task file changes while a run is starting: Task Bar looks the task up again once. If the task is gone from the file, or the file changes again, the run is cancelled with a warning message and a line in the Output channel. Nothing from the old file runs. Run the task again.
+- No match, or a task that fails to start: a warning message shows and the same text goes to the Output channel.
+
 ### Opening the list
 A hover over the main item always shows the task list above it. Click a name to run the task, and use the icons for Go to Definition and pin or unpin. A plain mouse hover hides when you press a key.
 
@@ -113,7 +123,7 @@ A hover over the main item always shows the task list above it. Click a name to 
 
 `taskBar.statusBar.showMainItem` set to `false` hides the main item. The task buttons stay. Open the list with `Task Bar: Show Tasks` or a keybinding.
 
-`Task Bar: Show Tasks` always opens the QuickPick. The list above the item shows at most 50 tasks. Its last line tells how many more there are, with a "Show all tasks" link that opens the QuickPick.
+`Task Bar: Show Tasks` always opens the QuickPick. The list above the item shows at most 50 tasks, and fewer when the text would be too long for VS Code's hover. A detail is cut at 200 characters and ends with `…`. When tasks are left out, the last line tells how many, with a "Show all tasks" link that opens the QuickPick. That line always fits.
 
 On a VS Code build without the `workbench.action.showHover` command, `statusBar` falls back to the QuickPick. Task Bar checks for the command once at startup. VS Code 1.81 doesn't have it.
 
@@ -129,6 +139,8 @@ On a VS Code build without the `workbench.action.showHover` command, `statusBar`
 | `alphabetical` | By the shown name without a leading `$(icon)`. Case is ignored. The running label doesn't count |
 | `recent` | The task started last comes first. Tasks that never ran follow in file order. Every start counts, also from VS Code's own Run Task |
 | `custom` | The order of `taskBar.customOrder`, then the tasks it doesn't list, in file order |
+
+The start times for `recent` are kept in VS Code's workspace storage. A task that starts before the first load of the task files ends is counted too. Task Bar drops the times of a task that is no longer in its task file, but only after it read that file without problems. While a task file is missing, empty, unreadable or has JSON errors that could hide tasks, its times are kept, so the order is back when the file is. The times of a folder you removed from the workspace are dropped.
 
 `taskBar.customOrder` lists real task labels, not the names shown after a pin name or `options.statusbar.label`. It is resource-scoped, so each folder can set its own in its `.vscode/settings.json`. A value in user or workspace settings applies to every folder without its own. The Workspace group uses the user or workspace value.
 
@@ -272,6 +284,8 @@ Write the id in one of these ways:
 | A `label` or `options.statusbar.label` | `$(id)` in the text | `"$(tools) build"` |
 
 An id uses lowercase letters, digits and hyphens. `~spin` after the id makes the icon spin, like `sync~spin`. Task Bar already spins the icon of a running task, so you only need it for an icon that should always spin.
+
+The hover list is Markdown, so it draws an icon only when the id has exactly this form: lowercase letters, digits and hyphens, with at most one `~modifier`. Any other text, such as an id with a space or a parenthesis, is left out of the hover row. The row stays, and one warning in the Output channel names the task and the id. The QuickPick and the buttons don't change.
 
 VS Code adds icons in most releases. An icon from a newer VS Code may not exist on 1.81, and then it shows no icon. Task Bar can't tell, so it doesn't warn. If a name shows nothing, try an older icon, or check the id against the listing for your VS Code version.
 
@@ -460,6 +474,8 @@ These four appear in the command palette under "Task Bar".
 
 Task Bar refreshes by itself when a task file changes, when folders are added or removed, when a `taskBar` setting changes, when the active editor changes and when a task starts or ends. You rarely need Refresh Tasks.
 
+Every command that picks or resolves a task waits for the first load of the task files, so a keybinding that fires as the window opens still finds its task. A picker row you choose is looked up again in the latest list before it acts. When the task is gone by then, a warning goes to the Output channel.
+
 The next four are internal. They run the row actions and hover links. They are hidden from the command palette, and they show in the Keyboard Shortcuts editor.
 
 | Command | Title | Argument |
@@ -472,7 +488,7 @@ The next four are internal. They run the row actions and hover links. They are h
 ### Keybindings
 `taskBar.runTask` takes one of three arguments:
 
-- A number, the 1-based position of a task button in the status bar. Only buttons that are shown count. The main item, buttons hidden by `filePattern` and buttons past the limit don't.
+- A number, the 1-based position of a task button among Task Bar's buttons. The main item, buttons hidden by `filePattern` and buttons past the limit don't count. Buttons you hid in VS Code's status bar menu do count, because VS Code doesn't tell Task Bar which ones are hidden. A number can then point to a button you can't see. Bind by label instead, see the example below.
 - A task label. Task Bar looks in the current folder first, then in the other folders in workspace order, then in the Workspace group.
 - A task id, `<folderUri>|<label>`, for example `file:///home/me/alpha|build`. For a task of the `.code-workspace` file the folder part is `$workspace`.
 
@@ -482,24 +498,52 @@ Add these to `keybindings.json`:
 
 ```jsonc
 [
-  // Run the first task button
-  { "key": "ctrl+alt+1", "command": "taskBar.runTask", "args": 1 },
-  // Run the task labeled "build"
-  { "key": "ctrl+alt+b", "command": "taskBar.runTask", "args": "build" }
+  // Run the task labeled "build", whatever buttons are shown
+  { "key": "ctrl+alt+b", "command": "taskBar.runTask", "args": "build" },
+  // Run the first task button, also when you hid it from the status bar menu
+  { "key": "ctrl+alt+1", "command": "taskBar.runTask", "args": 1 }
 ]
 ```
 
 ## Output channel
-Task Bar writes to the Task Bar channel in the Output panel. It logs:
+Task Bar writes to the Task Bar channel in the Output panel. Pick it from the list in the panel's title bar. In the table, `<label>`, `<folder>` and similar stand for the real text.
 
-- tasks that were skipped, because they have no label or repeat a label already used in the same file
-- comment tags that were ignored, with the reason, such as a misplaced, repeated, unknown or invalid tag
-- invalid `filePattern` values
-- errors in a task file
-- tasks that VS Code can't match to an entry of the file
-- task names that VS Code has more than once in one folder
+- Once: the message shows one time, then not again until you run `Task Bar: Refresh Tasks`.
+- Every time: the message shows on each occurrence.
+- An error line ends with `: ` and the reason when there is one.
+- The first seven rows come from reading a task file. Their lines start with the file name and the line of the problem.
+- The `Can't run` rows and the `failed to start: <reason>` row also show as a warning message.
+- Problems with comment tags are in the table under Comment tags > Warnings.
 
-These warnings show once until you run `Task Bar: Refresh Tasks`. Two kinds repeat on every try: a task that can't run (VS Code has no task with its name, or it fails to start) logs a warning and shows a notification, and a command argument that matches no task logs a warning.
+| Message | Level | Repeat | When |
+|---------|-------|--------|------|
+| `Could not read the task file: <reason>` | Warning | Once | The parser failed on the text. No tasks are read from it |
+| `JSON error: <error>` | Warning | Once | The file has a JSON syntax error |
+| `"tasks" is not an array, so no tasks were read.` | Warning | Once | `tasks` has another type |
+| `"tasks" in a workspace file must be an object, so no tasks were read.` | Warning | Once | A `.code-workspace` file has `tasks` as another type |
+| `Task <number> is not an object and was skipped.` | Warning | Once | An entry of `tasks` is not an object |
+| `Task <number> has no label and was skipped.` | Warning | Once | A task has no string `label` |
+| `Duplicate label "<label>" skipped. The first task with this label is used.` | Warning | Once | A label repeats in one file |
+| `Can't read <file>: <reason>` | Warning | Once | The task file exists but can't be read |
+| `Could not parse <file>` | Error | Every time | The parser threw on the file |
+| `Could not parse the unsaved <file>` | Error | Every time | The parser threw on the unsaved text of an open file, for Go to Definition |
+| `Could not open <file>` | Error | Every time | Go to Definition or Open the pin comment could not open the file |
+| `Task "<label>" in <folder> has an invalid filePattern: <reason>` | Warning | Once | A button's `filePattern` is not a valid regular expression |
+| `Task "<name>" has an icon id <id> that is not a codicon id. The hover leaves it out.` | Warning | Once | A hover row has an icon id that can't go into Markdown. See Choosing an icon |
+| `No VS Code task matches "<label>" in <folder>` | Warning | Once | VS Code has no task with the name of a task of the file |
+| `Can't run "<label>": VS Code has no task with this name in <folder>.` | Warning | Every time | You ran a task that VS Code doesn't have |
+| `Can't run "<label>": could not get the VS Code tasks.` | Warning | Every time | VS Code failed to list its tasks |
+| `Can't run "<label>": its task file changed again while the task was starting. Run it again.` | Warning | Every time | See Running tasks |
+| `Can't run "<label>": it is no longer in the task files.` | Warning | Every time | See Running tasks |
+| `Task "<label>" in <folder> failed to start: <reason>` | Warning | Every time | VS Code could not start the task |
+| `Task "<label>" in <folder> failed to start` | Error | Every time | The same failure, logged with its reason |
+| `Could not fetch the VS Code tasks` | Error | Every time | VS Code failed to list its tasks |
+| `<command>: no task for <argument>` | Warning | Every time | A command got an id, label or number that matches no task. The argument is shown as JSON |
+| `Could not build the task list: <reason>` | Warning | Once | An unexpected failure while building the list |
+| `Could not build the task list: no input.` | Warning | Once | The same, with no input to build from |
+| `Could not build the task view` | Error | Every time | An unexpected failure while loading the task files |
+| `Could not save the task history` | Error | Every time | The start times for `recent` could not be saved |
+| `Task list action failed` | Error | Every time | A click in the QuickPick failed |
 
 ## For AI agents
 [docs/agents-task-bar.md](docs/agents-task-bar.md) tells coding agents how to work with your tasks. It starts with four scenarios:
@@ -509,7 +553,7 @@ These warnings show once until you run `Task Bar: Refresh Tasks`. Two kinds repe
 - Keep tasks working: when it renames a script, moves a file or changes a port, the agent updates the tasks that use them and keeps labels stable.
 - Hand a long process to you: the agent asks you to start a dev server or watcher from its Task Bar button or list entry, and doesn't run it in its own shell.
 
-The rest of the guide tells the agent how to write `tasks.json` for Task Bar: short labels, a one-line detail on every task, icons, which tasks to pin and how, the `@tasks.pin`, `@tasks.icon` and `@tasks.detail` comment tags, warning colors for risky tasks, and hidden helper tasks.
+The rest of the guide tells the agent how to write `tasks.json` for Task Bar: short labels, a one-line detail on every task, icons, pins only when you ask for them and how to remove one, the `@tasks.pin`, `@tasks.icon` and `@tasks.detail` comment tags, warning colors for risky tasks, and hidden helper tasks.
 
 An agent reads it when your project points to it. Add this to your project's `AGENTS.md` or `CLAUDE.md`:
 
@@ -535,8 +579,9 @@ Most of these come from what VS Code lets an extension do.
 - Icon colors show on buttons only. List rows and hover icons are plain.
 - Row buttons in the list show on the hovered row and can't be reached with the keyboard. Use `Pin Task...` and `Unpin Task...`.
 - A hover opened with the mouse hides on any key press. To use the keyboard in `statusBar` mode, click the main item, or focus it and press Enter. The list then stays open and Tab reaches its links.
-- The list above the item shows at most 50 tasks. Its "Show all tasks" link opens the QuickPick with the rest.
-- You can hide a single button from the status bar menu, where it is named `Task Bar: <name>`. A button that moves (new pin, other sort, changed order) can come back until you reload the window.
+- The list above the item shows at most 50 tasks, and fewer when its text would be too long for VS Code's hover. Its "Show all tasks" link opens the QuickPick with the rest.
+- You can hide a single button from the status bar menu, where it is named `Task Bar: <name>`. VS Code doesn't tell Task Bar which buttons you hid, so button numbers in keybindings count them anyway. Bind by label instead. A button that moves (new pin, other sort, changed order) can come back until you reload the window.
+- `options.statusbar.filePattern` is a JavaScript regular expression that runs on the extension host each time the active editor changes. A slow pattern, such as one with nested repeats, can stall the extension host, and Task Bar can't interrupt it. Task Bar is off in Restricted Mode, so the pattern always comes from a trusted workspace, whose `tasks.json` can already run any command.
 - Tasks without a string `label` are skipped, for example npm entries that have only a `script`. Within one file only the first task with a given label is kept. Different folders can reuse a label.
 - User-level tasks and tasks that VS Code detects by itself (npm, make, gulp) aren't listed. A task in `tasks.json` that customizes a detected task is listed.
 - Tasks in a `.code-workspace` file need a workspace saved to disk. An untitled workspace has no file to read.

@@ -14,7 +14,7 @@
     {
       "label": "test",
       "type": "shell",
-      "command": "echo test alpha",
+      "command": "echo test alpha; exit 42",
       "problemMatcher": []
     },
     // @tasks.pin=all tests
@@ -50,7 +50,7 @@
     {
       "label": "test",
       "type": "shell",
-      "command": "echo duplicate label, ignored",
+      "command": "echo duplicate label, ignored; exit 43",
       "problemMatcher": []
     }
   ]

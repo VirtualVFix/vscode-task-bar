@@ -13,7 +13,7 @@ export interface TaskBarUi extends vscode.Disposable {
 
 /** Builds the UI for the services and renders their current view. Doesn't register commands. */
 export function createUi(services: TaskBarServices, options: PresenterOptions = {}): TaskBarUi {
-  const statusBar = new StatusBarPresenter(options);
+  const statusBar = new StatusBarPresenter({ ...options, warn: options.warn ?? ((message) => services.log.warnOnce(message)) });
   const list = new TaskList(services);
   const handlers = createCommandHandlers({ services, list });
   let disposed = false;

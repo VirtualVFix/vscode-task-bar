@@ -1,9 +1,13 @@
 // Ids shared with package.json. Owned by the manager: ask before changing anything here.
 
+/** The extension's id in the Marketplace, `publisher.name`. */
 export const EXTENSION_ID = 'virtualvfix.vscode-task-bar';
+/** The prefix of every setting this extension contributes. */
 export const CONFIG_SECTION = 'taskBar';
+/** The name of the output channel the extension logs to. */
 export const OUTPUT_CHANNEL_NAME = 'Task Bar';
 
+/** Command ids. The ones marked Internal are only called by the list, the buttons and keybindings. */
 export const COMMANDS = {
   showTasks: 'taskBar.showTasks',
   pinTask: 'taskBar.pinTask',

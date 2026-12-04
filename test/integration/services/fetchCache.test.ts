@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import type { TaskBarServices } from '../../../src/contracts';
 import { taskId, type TaskEntry } from '../../../src/model';
-import { alpha, CHANGE_TIMEOUT_MS, fakeTask, Harness, keyOf, readText, sleep, tasksJsonUri, waitFor } from './helpers';
+import { alpha, beta, CHANGE_TIMEOUT_MS, fakeTask, Harness, keyOf, readText, sleep, tasksJsonUri, waitFor } from './helpers';
 
 describe('services: fetchTasks cache', () => {
   let harness: Harness;
@@ -86,6 +86,59 @@ describe('services: fetchTasks cache', () => {
     await services.run(entry);
     assert.equal(fetches, 2, 'the second run should fetch again');
     assert.equal(executed[1], fresh, 'the second run should use the fresh fetch');
+  });
+
+  /** Rewrites alpha's tasks.json unchanged and waits until the services read it again. */
+  async function touchAlphaTasksJson(): Promise<void> {
+    const file = tasksJsonUri(alpha()).fsPath;
+    const parses = harness.core.parseCalls.length;
+    await harness.files.write(file, `${await readText(file)}\n`);
+    await waitFor(
+      () => harness.core.parseCalls.slice(parses).some((c) => c.source.folderKey === keyOf(alpha())),
+      CHANGE_TIMEOUT_MS,
+      'alpha should be re-read after the change',
+    );
+  }
+
+  it('TB-03 runs the fresh task in the run whose fetch was pending when the task file changed', async () => {
+    const stale = fakeTask('build', 'Workspace', alpha());
+    const fresh = fakeTask('build', 'Workspace', alpha());
+    const firstFetch = stubDeferredFetch([fresh]);
+    const { services, entry } = await loaded();
+    const firstRun = services.run(entry);
+    const resolveFirst = await firstFetch();
+    await touchAlphaTasksJson();
+    resolveFirst([stale]);
+    await firstRun;
+    assert.equal(fetches, 2, 'the pending run should fetch once more');
+    assert.deepEqual(executed, [fresh], 'the pending run should run the task of the new fetch, never the stale one');
+  });
+
+  it('TB-03 runs the fresh task in the run whose fetch was pending during refresh()', async () => {
+    const stale = fakeTask('build', 'Workspace', alpha());
+    const fresh = fakeTask('build', 'Workspace', alpha());
+    const firstFetch = stubDeferredFetch([fresh]);
+    const { services, entry } = await loaded();
+    const firstRun = services.run(entry);
+    const resolveFirst = await firstFetch();
+    await services.refresh();
+    resolveFirst([stale]);
+    await firstRun;
+    assert.deepEqual(executed, [fresh], 'the pending run should run the task of the new fetch, never the stale one');
+  });
+
+  it('TB-03 runs a beta task from the pending fetch while alpha changed', async () => {
+    const lint = fakeTask('lint', 'Workspace', beta());
+    const firstFetch = stubDeferredFetch([fakeTask('build', 'Workspace', alpha()), fakeTask('lint', 'Workspace', beta())]);
+    const { services } = await loaded();
+    const lintEntry = harness.core.entry(taskId(keyOf(beta()), 'lint'));
+    assert.ok(lintEntry, 'the view input should have beta lint');
+    const lintRun = services.run(lintEntry);
+    const resolveFirst = await firstFetch();
+    await touchAlphaTasksJson();
+    resolveFirst([fakeTask('build', 'Workspace', alpha()), lint]);
+    await lintRun;
+    assert.deepEqual(executed, [lint]);
   });
 
   it('shares one fetchTasks call between two runs on a cold cache', async () => {

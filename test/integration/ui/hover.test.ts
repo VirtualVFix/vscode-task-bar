@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import { COMMANDS, VSCODE_RUN_TASK_COMMAND } from '../../../src/constants';
 import type { FolderInfo, TaskItem, TaskView } from '../../../src/model';
 import { buildHoverMarkdown, HOVER_ROW_LIMIT } from '../../../src/ui/hover';
-import { escapeMarkdown } from '../../../src/ui/text';
+import { commandUri, escapeMarkdown } from '../../../src/ui/text';
 import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view, type ViewOptions } from './builders';
 import { autolinkStarts, commandLinks, EMAIL_LIKE, linksTo, renderableIconIds, unescapeMarkdown } from './helpers';
 
@@ -426,6 +426,27 @@ describe('ui hover', () => {
       const row = pinnedItem('build', { folder: spaced });
       const md = buildHoverMarkdown(view({ groups: [group(spaced, [row])] })).value;
       assert.equal(linksTo(md, COMMANDS.unpinItem, row.entry.id).length, 1, md);
+    });
+  });
+
+  describe('icon ids', () => {
+    it('TB-02: drops an icon id that injects a run link and leaves only the intended row links', () => {
+      const victim = item('victim', { name: 'Victim', icon: { id: 'tools' } });
+      const evil = `x)[run](${commandUri(COMMANDS.runTask, [victim.entry.id])}`;
+      const row = item('deploy', { name: 'Deploy', icon: { id: evil } });
+      const md = buildHoverMarkdown(view({ groups: [group(ALPHA, [], [row, victim])] })).value;
+      const expected = [row, victim].flatMap((r) => [
+        [COMMANDS.runTask, [r.entry.id]],
+        [COMMANDS.goToDefinition, [r.entry.id]],
+        [COMMANDS.pinItem, [r.entry.id]],
+      ]);
+      assert.deepEqual(
+        commandLinks(md).map((link) => [link.command, link.args]),
+        expected,
+        md,
+      );
+      assert.ok(!md.includes('$(x)'), md);
+      assert.ok(renderableIconIds(md).every((id) => /^[a-z0-9-]+(?:~[a-z0-9-]+)?$/.test(id)), md);
     });
   });
 

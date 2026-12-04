@@ -5,7 +5,7 @@ import type { ClickTarget, Settings, TaskItem, TaskView } from '../../../src/mod
 import { buildHoverMarkdown } from '../../../src/ui/hover';
 import { hasShowHoverCommand, SHOW_HOVER_COMMAND, StatusBarPresenter, type PresenterOptions } from '../../../src/ui/statusBar';
 import { summaryText } from '../../../src/ui/text';
-import { ALPHA, BETA, group, item, pinnedItem, view } from './builders';
+import { ALPHA, BETA, folder, group, item, pinnedItem, view } from './builders';
 import { commandIdOf, stubGetCommands, trackDispose, type GetCommandsStub } from './helpers';
 
 const a = pinnedItem('a', { name: 'Alpha', icon: { id: 'beaker' } });
@@ -558,6 +558,58 @@ describe('ui status bar', () => {
       p.update(viewWith([alphaBuild, betaBuild]));
       assert.equal(p.buttons.length, 2);
       assert.notEqual(p.buttons[0]?.item.id, p.buttons[1]?.item.id);
+    });
+  });
+
+  describe('button ids across a reorder', () => {
+    // Own prefix and folder, so no other test has created these ids. VS Code 1.81 and 1.149 in the test host accept the
+    // new priority of a recreated id here, so fallback ids may not show up: the unit tests in buttonPlan.test.ts prove
+    // that primary and fallback ids never collide.
+    const owner = folder('tb13-reorder');
+    const build = pinnedItem('build', { folder: owner, name: 'Build' });
+    const build98 = pinnedItem('build@98', { folder: owner, name: 'Build 98' });
+
+    it('TB-13: keeps the host ids of build and build@98 in one folder apart, with the right priorities and click targets', () => {
+      const p = new StatusBarPresenter({ idPrefix: 'test-tb13' });
+      presenter = p;
+      const idsOf = new Map<string, Set<string>>([
+        [build.entry.id, new Set<string>()],
+        [build98.entry.id, new Set<string>()],
+      ]);
+      const rounds: TaskItem[][] = [
+        [build, build98],
+        [build98, build],
+        [build, build98],
+      ];
+      const hostIds: string[][] = [];
+      for (const order of rounds) {
+        p.update(view({ groups: [group(owner, order)], buttons: order }));
+        const where = order.map((i) => i.entry.label).join(', ');
+        assert.deepEqual(
+          p.buttons.map((btn) => btn.taskId),
+          order.map((i) => i.entry.id),
+          where,
+        );
+        const ids = p.buttons.map((btn) => btn.item.id);
+        hostIds.push(ids);
+        assert.notEqual(ids[0], ids[1], `host ids after ${where}`);
+        assert.deepEqual(
+          p.buttons.map((btn) => btn.item.priority),
+          [99, 98],
+          `priorities after ${where}`,
+        );
+        for (const btn of p.buttons) {
+          const command = btn.item.command;
+          assert.ok(typeof command === 'object', 'command should carry arguments');
+          assert.equal(command.command, COMMANDS.runTask);
+          assert.deepEqual(command.arguments, [btn.taskId], `click target of ${btn.item.id}`);
+          idsOf.get(btn.taskId)?.add(btn.item.id);
+        }
+      }
+      const buildIds = [...(idsOf.get(build.entry.id) ?? [])];
+      const build98Ids = idsOf.get(build98.entry.id) ?? new Set<string>();
+      const shared = buildIds.filter((id) => build98Ids.has(id));
+      assert.deepEqual(shared, [], `ids used by both tasks: ${JSON.stringify(hostIds)}`);
     });
   });
 

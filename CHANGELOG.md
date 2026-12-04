@@ -10,6 +10,25 @@ All notable changes to Task Bar are listed here, newest first.
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 
 ## Unreleased
+- When VS Code has several tasks with one name in a folder, Task Bar prefers the one from `tasks.json`, narrows the rest by `type` and the fields both sides have, and asks with a picker that shows each task's source, type and command when more than one is left. Escape cancels. Before, it ran the first one and logged a warning.
+- A run is cancelled with a warning when its task file changes while the task starts. Task Bar looks the task up again once first, so a task that is still in the file runs.
+- The hover leaves out an icon id that isn't a codicon id, such as one with a space or a parenthesis, and logs one warning. The row stays.
+- The hover stays inside VS Code's size limit. A detail is cut at 200 characters, rows are added while they fit, and the "Show all tasks" line always shows.
+- Go to Definition and Open the pin comment follow a task file with unsaved changes. When the task or its pin comment isn't in the unsaved text, a message says so.
+- The `recent` order keeps its start times while a task file is missing, empty, unreadable or has JSON errors, and counts a task that starts before the first load ends.
+- Commands wait for the first load of the task files, and a task picked in a picker is looked up again in the latest list. A task that is gone logs a warning, like `taskBar.pinTask: no task for "<id>"`.
+- Watching a `.code-workspace` file no longer reacts to a file next to it with a similar name.
+- A task label can no longer produce the status bar item id of another task.
+- Comment tag scanning, button matching and the lookup of VS Code tasks no longer rescan their input for each task, so large task files stay quick.
+- The `hide` field in the `options.statusbar` schema no longer shows a default of `true`.
+- README: the Output channel section is a table of every message, its level and whether it repeats. A new Running tasks section covers the picker and a run cancelled by a file change.
+- README: Keybindings says button numbers also count buttons you hid in the status bar menu, and binds a task by label. Limits says a slow `filePattern` can stall the extension host, and why a restricted workspace can't send one.
+- Agents guide: no new pin unless the user asks, and how to remove a comment pin. The example passes `${file}` as its own argument and wires its hidden helper into `dependsOn`. `npm.scriptRunner` runs npm scripts on current VS Code and `npm.packageManager` on 1.81, both read for the task's folder.
+- CI runs the integration tests on the newest VS Code and on 1.81.0. The identity check runs on pushes to `main` and in the release workflow, skips `package-lock.json` and prints file and line only.
+- The release workflow is split into jobs: build with read access, one job that writes and runs no npm, and a publish job with the locked `vsce`. `main` and the tag go in one atomic push, a failed GitHub Release step can be re-run, and every action is pinned to a commit. The release job commits `package.json` and `package-lock.json` only when the version fields are their sole change, and publish runs the locked `vsce` with `npm exec --no`. `docs/release-task-bar.md` describes both artifacts, `vsix` and `release-vsix`, and the retry.
+- The `.vsix` includes `ThirdPartyNotices.txt` with the notice of `jsonc-parser`. Dev dependency advisories are handled with npm `overrides`. Two minimatch advisories without a fix are listed in the release doc.
+- The test scripts clear `out/` first, and the test profiles turn chat features off.
+- Doc comments on the shared types and functions in `src/model.ts`, `src/contracts.ts` and `src/constants.ts`.
 - README: the comparison and migration sections are gone, and a More extensions section lists our other extensions.
 - README: an "AI agents: supported" badge that links to the agents guide. The Project files list under the badges is gone, since the badges link to the changelog, the license and the guide.
 

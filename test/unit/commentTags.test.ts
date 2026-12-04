@@ -1,4 +1,7 @@
 import * as assert from 'node:assert/strict';
+import { parseTree, type Node } from 'jsonc-parser';
+import { scanCommentTags, type CommentTagScan } from '../../src/core/commentTags';
+import { createLineIndex, type LineIndex } from '../../src/core/text';
 import { WORKSPACE_FOLDER_KEY, type ParseResult, type ParseWarning, type PinComment, type Position, type TaskEntry } from '../../src/model';
 import { defined, entryByLabel, lines, parse, warningsAt } from './helpers';
 
@@ -1216,5 +1219,139 @@ describe('comment tags', () => {
       const result = parse(withLinesAboveA('\t\t// @tasks.icon=Bad'));
       assertWarnings(result, [warning(badIconMessage('Bad'), at(2, 2))]);
     });
+  });
+});
+
+/** What one scan cost, in reads and lookups a test can count without timing anything. */
+interface ScanCost {
+  operations: number;
+  scan: CommentTagScan;
+}
+
+/**
+ * Runs `scanCommentTags` on `text` and counts its work: reads of the task array, its elements and their fields
+ * (through proxies), calls to the line index, and Map and Set lookups made while it runs.
+ */
+function countScan(text: string): ScanCost {
+  const root = parseTree(text, [], { allowTrailingComma: true, disallowComments: false });
+  const tasksArray = root?.children?.find((property) => property.children?.[0]?.value === 'tasks')?.children?.[1];
+  assert.ok(tasksArray?.type === 'array', 'the test text has a tasks array');
+  let operations = 0;
+  const count = <T extends object>(target: T): T =>
+    new Proxy(target, {
+      get(object, key, receiver): unknown {
+        operations++;
+        return Reflect.get(object, key, receiver) as unknown;
+      },
+    });
+  const countedElements = count((tasksArray.children ?? []).map((element) => count(element)));
+  const countedArray = new Proxy(tasksArray, {
+    get(object, key, receiver): unknown {
+      operations++;
+      return key === 'children' ? countedElements : (Reflect.get(object, key, receiver) as unknown);
+    },
+  }) as Node;
+  const realLines = createLineIndex(text);
+  const countedLines: LineIndex = {
+    positionAt(offset) {
+      operations++;
+      return realLines.positionAt(offset);
+    },
+    lineStart(line) {
+      operations++;
+      return realLines.lineStart(line);
+    },
+  };
+
+  // The originals are put back below and called with their own `this`.
+  const mapGet = Map.prototype.get;
+  const mapHas = Map.prototype.has;
+  const setHas = Set.prototype.has;
+  Map.prototype.get = function countedGet(this: Map<unknown, unknown>, key: unknown): unknown {
+    operations++;
+    return mapGet.call(this, key);
+  };
+  Map.prototype.has = function countedHas(this: Map<unknown, unknown>, key: unknown): boolean {
+    operations++;
+    return mapHas.call(this, key);
+  };
+  Set.prototype.has = function countedHas(this: Set<unknown>, key: unknown): boolean {
+    operations++;
+    return setHas.call(this, key);
+  };
+  let scan: CommentTagScan;
+  try {
+    scan = scanCommentTags(text, countedLines, countedArray);
+  } finally {
+    Map.prototype.get = mapGet;
+    Map.prototype.has = mapHas;
+    Set.prototype.has = setHas;
+  }
+  return { operations, scan };
+}
+
+/** A tasks.json with `count` tasks, each with a `// @tasks.pin` line right above it. */
+function pinnedTasks(count: number): string {
+  const body: string[] = [];
+  for (let i = 0; i < count; i++) {
+    body.push('    // @tasks.pin', `    { "label": "task ${i}" }${i < count - 1 ? ',' : ''}`);
+  }
+  return lines('{', '  "tasks": [', ...body, '  ]', '}');
+}
+
+/** A tasks.json with one task under a stack of `height` tag lines that cycle through pin, icon and detail. */
+function tallStack(height: number): string {
+  const cycle = ['    // @tasks.pin', '    // @tasks.icon=tools', '    // @tasks.detail=Builds'];
+  const stack = Array.from({ length: height }, (_, i) => cycle[i % cycle.length] ?? '');
+  return lines('{', '  "tasks": [', ...stack, '    { "label": "a" }', '  ]', '}');
+}
+
+/** Upper bound on cost(2n) / cost(n). Linear work doubles, n log n stays near 2.2, quadratic work nears 4. */
+const MAX_GROWTH = 3;
+
+describe('comment tag scan cost', () => {
+  const small = 400;
+
+  it('TB-12: scans the element ranges in roughly linear work as tagged tasks double', () => {
+    const atN = countScan(pinnedTasks(small));
+    const at2N = countScan(pinnedTasks(small * 2));
+    assert.equal(atN.scan.tags.size, small, 'every task got its pin');
+    assert.equal(at2N.scan.tags.size, small * 2, 'every task got its pin');
+    const ratio = at2N.operations / atN.operations;
+    assert.ok(ratio < MAX_GROWTH, `work grew ${ratio.toFixed(2)}x (${atN.operations} -> ${at2N.operations}) when tagged tasks doubled`);
+  });
+
+  it('TB-12: walks a tag stack in roughly linear work as the stack doubles', () => {
+    const atN = countScan(tallStack(small));
+    const at2N = countScan(tallStack(small * 2));
+    assert.deepEqual([...atN.scan.tags.keys()], [0], 'the whole stack belongs to the one task');
+    assert.deepEqual([...at2N.scan.tags.keys()], [0], 'the whole stack belongs to the one task');
+    const ratio = at2N.operations / atN.operations;
+    assert.ok(ratio < MAX_GROWTH, `work grew ${ratio.toFixed(2)}x (${atN.operations} -> ${at2N.operations}) when the stack doubled`);
+  });
+
+  it('TB-12: keeps placements and warnings when the scan is counted', () => {
+    const text = lines(
+      '{',
+      '  "tasks": [',
+      '    // @tasks.pin',
+      '    { "label": "a",',
+      '      // @tasks.pin',
+      '      "type": "shell" },',
+      '    // @tasks.icon=tools',
+      '',
+      '    { "label": "b" }',
+      '  ]',
+      '}',
+    );
+    const { scan } = countScan(text);
+    assert.deepEqual([...scan.tags.keys()], [0]);
+    assert.deepEqual(
+      scan.warnings.map((w) => w.position),
+      [
+        { line: 4, character: 6 },
+        { line: 6, character: 4 },
+      ],
+    );
   });
 });

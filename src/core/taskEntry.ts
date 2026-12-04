@@ -61,10 +61,16 @@ export function buildEntry(task: Node, label: string, index: number, tags: Comme
     ...(type !== undefined && { type }),
     ...(detail !== undefined && { detail }),
     ...(icon !== undefined && { icon }),
+    ...(isRecord(value) && { definition: plainCopy(value) }),
     hidden: own.hide === true || statusBar.hide === true,
     statusBar,
     ...(tags?.pin !== undefined && { pinComment: tags.pin }),
     ...(tags?.icon !== undefined && { commentIcon: tags.icon }),
     ...(tags?.detail !== undefined && { commentDetail: tags.detail }),
   };
+}
+
+/** A copy of a parsed value made of ordinary objects: `getNodeValue` returns objects without a prototype. */
+function plainCopy(value: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
 }

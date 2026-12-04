@@ -25,6 +25,34 @@ describe('services: running and matching tasks', () => {
     });
   }
 
+  /**
+   * Replaces `window.showQuickPick`, which the runner uses to ask which of several tasks to run. Records the items of
+   * each call and returns what `choose` picks (undefined is Escape). The harness puts the original back.
+   */
+  function stubPicker(choose: (items: readonly vscode.QuickPickItem[]) => vscode.QuickPickItem | undefined): { shown: vscode.QuickPickItem[][] } {
+    const shown: vscode.QuickPickItem[][] = [];
+    const target: { showQuickPick: (...args: never[]) => unknown } = vscode.window;
+    harness.stubs.replace(target, 'showQuickPick', async (items: unknown): Promise<unknown> => {
+      const resolved: unknown = await items;
+      const list = (Array.isArray(resolved) ? resolved : []).flatMap((item: unknown): vscode.QuickPickItem[] =>
+        typeof item === 'object' && item !== null && typeof (item as { label?: unknown }).label === 'string' ? [item as vscode.QuickPickItem] : [],
+      );
+      shown.push(list);
+      return choose(list);
+    });
+    return { shown };
+  }
+
+  /** Everything a picker row shows. */
+  function itemText(item: vscode.QuickPickItem): string {
+    return [item.label, item.description ?? '', item.detail ?? ''].join(' ');
+  }
+
+  /** A provider task of alpha whose source and definition type differ, so a picker row can show both. */
+  function providerTask(name: string, source: string, type: string): vscode.Task {
+    return new vscode.Task({ type }, alpha(), name, source, new vscode.ShellExecution(`echo ${source}`), []);
+  }
+
   async function loadedEntry(id: string): Promise<{ run: (entry: TaskEntry) => Promise<void>; entry: TaskEntry }> {
     const { services } = await harness.startLoaded();
     const entry = harness.core.entry(id);
@@ -72,23 +100,79 @@ describe('services: running and matching tasks', () => {
     assert.deepEqual(executed, [own]);
   });
 
-  it('runs the first of several fallback candidates', async () => {
-    const first = fakeTask('build', 'npm', alpha());
-    const second = fakeTask('build', 'gulp', alpha());
+  it('TB-04 asks which task to run when several fallback candidates match', async () => {
+    const first = providerTask('build', 'Provider One', 'one-kind');
+    const second = providerTask('build', 'Provider Two', 'two-kind');
     stubFetch(() => [first, second]);
     stubExecute();
+    const picker = stubPicker((items) => items.find((item) => itemText(item).includes('Provider Two')));
     const { run, entry } = await loadedEntry(buildId());
     await run(entry);
-    assert.deepEqual(executed, [first]);
+    assert.equal(picker.shown.length, 1, 'the user should be asked once');
+    assert.deepEqual(executed, [second]);
   });
 
-  it('logs a warning when several fallback candidates match', async () => {
-    stubFetch(() => [fakeTask('build', 'npm', alpha()), fakeTask('build', 'gulp', alpha())]);
+  it('TB-04 labels each choice with its source and type', async () => {
+    stubFetch(() => [providerTask('build', 'Provider One', 'one-kind'), providerTask('build', 'Provider Two', 'two-kind')]);
     stubExecute();
+    const picker = stubPicker(() => undefined);
     const { run, entry } = await loadedEntry(buildId());
     await run(entry);
-    const lines = harness.window.linesWith('warn', 'build').filter((l) => !l.message.includes('No VS Code task matches "build"'));
-    assert.ok(lines.length >= 1, 'a warn line should name the ambiguous build task');
+    const texts = (picker.shown[0] ?? []).map(itemText);
+    assert.equal(texts.length, 2, `choices: ${texts.join(' / ')}`);
+    assert.ok(texts.some((text) => text.includes('Provider One') && text.includes('one-kind')), `choices: ${texts.join(' / ')}`);
+    assert.ok(texts.some((text) => text.includes('Provider Two') && text.includes('two-kind')), `choices: ${texts.join(' / ')}`);
+  });
+
+  it('TB-04 shows the command each choice runs, so same-source tasks can be told apart', async () => {
+    stubFetch(() => [providerTask('build', 'Provider One', 'one-kind'), providerTask('build', 'Provider Two', 'two-kind')]);
+    stubExecute();
+    const picker = stubPicker(() => undefined);
+    const { run, entry } = await loadedEntry(buildId());
+    await run(entry);
+    const details = (picker.shown[0] ?? []).map((item) => item.detail ?? '');
+    assert.deepEqual(details, ['echo Provider One', 'echo Provider Two']);
+  });
+
+  it('TB-04 runs nothing when the user cancels the task choice', async () => {
+    stubFetch(() => [fakeTask('build', 'npm', alpha()), fakeTask('build', 'gulp', alpha())]);
+    stubExecute();
+    stubPicker(() => undefined);
+    const { run, entry } = await loadedEntry(buildId());
+    await run(entry);
+    assert.deepEqual(executed, []);
+  });
+
+  it('TB-04 runs the fallback candidate with the entry type without asking', async () => {
+    // alpha build is a `shell` task in tasks.json.
+    const npm = fakeTask('build', 'npm', alpha());
+    const shell = providerTask('build', 'Provider Shell', 'shell');
+    stubFetch(() => [npm, shell]);
+    stubExecute();
+    const picker = stubPicker(() => undefined);
+    const { run, entry } = await loadedEntry(buildId());
+    await run(entry);
+    assert.equal(picker.shown.length, 0, 'the user should not be asked');
+    assert.deepEqual(executed, [shell]);
+  });
+
+  it('TB-04 runs the same task when the providers list their tasks in reverse order', async () => {
+    const npm = fakeTask('build', 'npm', alpha());
+    const shell = providerTask('build', 'Provider Shell', 'shell');
+    let order = [npm, shell];
+    stubFetch(() => order);
+    stubExecute();
+    stubPicker(() => undefined);
+    const { services } = await harness.startLoaded();
+    const entry = harness.core.entry(buildId());
+    assert.ok(entry);
+    await services.run(entry);
+    order = [shell, npm];
+    await services.refresh();
+    const again = harness.core.entry(buildId());
+    assert.ok(again);
+    await services.run(again);
+    assert.deepEqual(executed, [shell, shell]);
   });
 
   it('ignores a task with the same label in another folder', async () => {

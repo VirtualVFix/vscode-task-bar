@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { parseTaskFile } from '../../src/core/parse';
-import { taskId, WORKSPACE_FOLDER_KEY } from '../../src/model';
+import { taskId, WORKSPACE_FOLDER_KEY, type TaskFileSource } from '../../src/model';
 import { defined, entryByLabel, lines, parse, source, tasksJson, warningsAt } from './helpers';
 
 /** A `.code-workspace` text with `tasksSection` as its `tasks` value. */
@@ -641,6 +641,192 @@ describe('parseTaskFile', () => {
     it('does not read tasks.tasks from a tasks.json', () => {
       const result = parse(JSON.stringify({ tasks: { tasks: [{ label: 'a' }] } }));
       assert.deepEqual(result.entries, []);
+    });
+  });
+
+  describe('complete', () => {
+    it('is true for a clean tasks.json', () => {
+      assert.equal(parse(tasksJson({ label: 'a' }, { label: 'b' })).complete, true);
+    });
+
+    it('is true for empty and whitespace-only text', () => {
+      assert.equal(parse('').complete, true);
+      assert.equal(parse('  \n\t\r\n  ').complete, true);
+    });
+
+    it('is true for a tasks.json without tasks', () => {
+      assert.equal(parse('{ "version": "2.0.0" }').complete, true);
+    });
+
+    it('is true for an empty tasks array', () => {
+      assert.equal(parse('{ "tasks": [] }').complete, true);
+    });
+
+    it('is true for a tasks.json with comments and trailing commas', () => {
+      const text = lines('{', '  /* block */', '  "tasks": [', '    // a line comment', '    { "label": "a", },', '  ],', '}');
+      assert.equal(parse(text).complete, true);
+    });
+
+    it('is true when the file only has duplicate labels', () => {
+      const result = parse(tasksJson({ label: 'a' }, { label: 'a' }));
+      assert.equal(result.warnings.length, 1, 'the duplicate warns');
+      assert.equal(result.complete, true);
+    });
+
+    it('is true when the file only has tasks without a label', () => {
+      const result = parse(tasksJson({ label: 'a' }, { type: 'shell' }, { label: '' }));
+      assert.equal(result.warnings.length, 2, 'each unlabeled task warns');
+      assert.equal(result.complete, true);
+    });
+
+    it('is true when the file only has misplaced, unknown or invalid comment tags', () => {
+      const text = lines(
+        '{',
+        '  // @tasks.pin',
+        '  "tasks": [',
+        '    { "label": "a" }, // @tasks.pin',
+        '    // @tasks.color=red',
+        '    // @tasks.icon=Not Valid',
+        '    /* @tasks.pin */',
+        '    { "label": "b" }',
+        '  ]',
+        '}',
+      );
+      const result = parse(text);
+      assert.ok(result.warnings.length >= 4, 'each tag problem warns');
+      assert.deepEqual(
+        result.entries.map((e) => e.label),
+        ['a', 'b'],
+      );
+      assert.equal(result.complete, true);
+    });
+
+    it('is false when the text has a JSON syntax error', () => {
+      const text = lines('{', '  "tasks": [', '    { "label": "a" }', '    { "label": "b" }', '  ]', '}');
+      assert.equal(parse(text).complete, false);
+    });
+
+    it('is false when the text ends early', () => {
+      assert.equal(parse(lines('{', '  "tasks": [', '    { "label": "a" },', '    { "label": "b"')).complete, false);
+    });
+
+    it('is false for text that is not JSON', () => {
+      assert.equal(parse('this is not json').complete, false);
+    });
+
+    it('is false when tasks in a tasks.json is not an array', () => {
+      for (const value of ['{ "label": "a" }', '"build"', '42', 'true', 'null']) {
+        assert.equal(parse(`{ "version": "2.0.0", "tasks": ${value} }`).complete, false, value);
+      }
+    });
+
+    it('is false when tasks.tasks in a workspace file is not an array', () => {
+      for (const value of [{ label: 'a' }, 'build', 42, true, null]) {
+        assert.equal(parseWorkspace(workspaceFile({ version: '2.0.0', tasks: value })).complete, false, JSON.stringify(value));
+      }
+    });
+
+    it('is false when tasks in a workspace file is not an object', () => {
+      for (const value of ['"tasks"', '42', 'true', 'null', '[{ "label": "a" }]']) {
+        const text = lines('{', '  "folders": [],', `  "tasks": ${value}`, '}');
+        assert.equal(parseWorkspace(text).complete, false, value);
+      }
+    });
+
+    it('is true for a clean workspace file', () => {
+      assert.equal(parseWorkspace(workspaceFile({ version: '2.0.0', tasks: [{ label: 'a' }] })).complete, true);
+    });
+
+    it('is true for a workspace file without a tasks section or without a tasks array', () => {
+      assert.equal(parseWorkspace(JSON.stringify({ folders: [{ path: 'alpha' }], settings: {} })).complete, true);
+      assert.equal(parseWorkspace(workspaceFile({ version: '2.0.0' })).complete, true);
+    });
+
+    it('is false when reading the file throws', () => {
+      const throwing = {
+        ...source(),
+        get kind(): TaskFileSource['kind'] {
+          throw new Error('read failed');
+        },
+      } as TaskFileSource;
+      const result = parseTaskFile('{ "tasks": [{ "label": "a" }] }', throwing);
+      assert.ok(
+        result.warnings.some((w) => w.message.includes('read failed')),
+        'the failure warns',
+      );
+      assert.equal(result.complete, false);
+    });
+  });
+
+  describe('definition', () => {
+    it('holds the task object of a tasks.json entry as plain JSON', () => {
+      const task = {
+        label: 'build',
+        type: 'shell',
+        command: 'make',
+        args: ['-j', 4, true, null],
+        options: { cwd: '/src', statusbar: { label: 'B', hide: false } },
+        windows: { command: 'nmake' },
+        problemMatcher: [],
+      };
+      assert.deepEqual(entryByLabel(parse(tasksJson(task)).entries, 'build').definition, task);
+    });
+
+    it('gives each entry the object of its own task', () => {
+      const first = { label: 'a', type: 'npm', script: 'build' };
+      const second = { label: 'b', type: 'npm', script: 'test' };
+      const { entries } = parse(tasksJson(first, second));
+      assert.deepEqual(entryByLabel(entries, 'a').definition, first);
+      assert.deepEqual(entryByLabel(entries, 'b').definition, second);
+    });
+
+    it('leaves comments and comment tags out of the definition', () => {
+      const text = lines(
+        '{',
+        '  "tasks": [',
+        '    // @tasks.pin',
+        '    {',
+        '      // a note about the task',
+        '      "label": "a", /* inline */',
+        '      "type": "shell",',
+        '      "command": "echo // not a comment",',
+        '    },',
+        '  ]',
+        '}',
+      );
+      const definition = entryByLabel(parse(text).entries, 'a').definition;
+      assert.deepEqual(definition, { label: 'a', type: 'shell', command: 'echo // not a comment' });
+    });
+
+    it('does not mix the file-level options into the definition', () => {
+      const text = JSON.stringify({ version: '2.0.0', options: { statusbar: { color: '#ff0000' } }, tasks: [{ label: 'a', type: 'shell' }] });
+      assert.deepEqual(entryByLabel(parse(text).entries, 'a').definition, { label: 'a', type: 'shell' });
+    });
+
+    it('keeps unicode keys and values as written', () => {
+      const task = { label: 'Сборка 🚀', type: 'shell', command: 'echo 日本語', 'ключ': 'значение' };
+      assert.deepEqual(entryByLabel(parse(tasksJson(task)).entries, 'Сборка 🚀').definition, task);
+    });
+
+    it('holds the task object of a workspace-file entry as plain JSON', () => {
+      const task = { label: 'a', type: 'shell', command: 'make', options: { env: { A: '1' } } };
+      const text = workspaceFile({ version: '2.0.0', options: { statusbar: { hide: true } }, tasks: [task] });
+      assert.deepEqual(entryByLabel(parseWorkspace(text).entries, 'a').definition, task);
+    });
+
+    it('leaves comments out of the definition of a workspace-file entry', () => {
+      const text = lines(
+        '{',
+        '  "folders": [],',
+        '  "tasks": {',
+        '    "tasks": [',
+        '      { /* why */ "label": "a", // note',
+        '        "type": "shell" }',
+        '    ]',
+        '  }',
+        '}',
+      );
+      assert.deepEqual(entryByLabel(parseWorkspace(text).entries, 'a').definition, { label: 'a', type: 'shell' });
     });
   });
 });

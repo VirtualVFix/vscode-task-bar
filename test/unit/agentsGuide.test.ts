@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { buildView } from '../../src/core/view';
 import type { ParseResult, TaskEntry } from '../../src/model';
 import { defined, entryByLabel, FOLDER_A, labels, makeInput, names, parse } from './helpers';
+import { bannedWords, emDashLines, otherProducts, sentences } from './docText';
 
 const GUIDE_FILE = path.resolve(__dirname, '../../../docs/agents-task-bar.md');
 
@@ -286,6 +287,92 @@ describe('agents guide (docs/agents-task-bar.md)', () => {
         ['jsonc under Example'],
         'the guide may only hold the Example block: a new code block needs a test that runs its command',
       );
+    });
+  });
+
+  describe('pins in Rules and the Checklist (TB-19)', () => {
+    /** Says the user asked, as the new-task scenario does: "only when the user asks". */
+    const ON_REQUEST = /\b(asks?|asked|request(s|ed)?)\b/i;
+    /** Tells the agent to have a number of pins, or to keep the ones there are. */
+    const PIN_QUOTA = /\b(\d|two|three|four|five)\s+to\s+(\d|two|three|four|five)\s+(tasks?|pins?)\b|\bkeep\b[^.]*\bpins?\b/i;
+
+    /** The text of numbered rule `n` under `## Rules`. */
+    function rule(n: number): string {
+      const line = sectionLines(readGuide(), 'Rules').find((l) => l.startsWith(`${n}. `));
+      if (line === undefined) {
+        throw new Error(`the guide has no Rule ${n}`);
+      }
+      return line;
+    }
+
+    /** The `- ` items of `## Checklist`. */
+    function checklistItems(): string[] {
+      return sectionLines(readGuide(), 'Checklist').filter((line) => line.startsWith('- '));
+    }
+
+    it('TB-19: Rule 5 adds a pin only when the user asks for one', () => {
+      assert.match(rule(5), ON_REQUEST, `Rule 5 must make a new pin depend on the user's request: ${rule(5)}`);
+    });
+
+    it('TB-19: no rule or checklist item asks for a number of pins, or to keep pins, without the user\'s request', () => {
+      const lines = [...sectionLines(readGuide(), 'Rules').filter((l) => /^\d+\. /.test(l)), ...checklistItems()];
+      const unconditional = lines.filter((line) => PIN_QUOTA.test(line) && /\bpin/i.test(line) && !ON_REQUEST.test(line));
+      assert.deepEqual(unconditional, [], 'these lines tell the agent to pin without a request from the user');
+    });
+
+    it('TB-19: the checklist has a pin item that depends on the user\'s request', () => {
+      const items = checklistItems().filter((item) => /\bpin/i.test(item) && ON_REQUEST.test(item));
+      assert.ok(items.length > 0, `no checklist item limits pins to the user's request: ${JSON.stringify(checklistItems())}`);
+    });
+
+    it('TB-19: says how to remove a task\'s comment pin', () => {
+      const removal = sentences(readGuide()).filter(
+        (s) => /\b(remov|delet)\w*/i.test(s) && /@tasks\.pin/.test(s) && /\b(line|comment|tag)\b/i.test(s),
+      );
+      assert.ok(removal.length > 0, 'no sentence says to remove or delete the // @tasks.pin line of a task');
+    });
+  });
+
+  describe('npm script runner setting (TB-22)', () => {
+    /** Sentences of the guide that name `setting` in backticks. */
+    function naming(setting: string): string[] {
+      return sentences(readGuide()).filter((s) => s.includes(`\`${setting}\``));
+    }
+
+    it('TB-22: names npm.scriptRunner as the setting that runs npm scripts on current VS Code', () => {
+      const found = naming('npm.scriptRunner').filter((s) => /\bscripts?\b/i.test(s));
+      assert.ok(found.length > 0, 'no sentence names `npm.scriptRunner` as what runs the scripts');
+    });
+
+    it('TB-22: names npm.packageManager as the script runner on VS Code 1.81', () => {
+      const found = naming('npm.packageManager').filter((s) => /\b1\.81\b/.test(s));
+      assert.ok(found.length > 0, `no sentence ties \`npm.packageManager\` to VS Code 1.81: ${JSON.stringify(naming('npm.packageManager'))}`);
+    });
+
+    it('TB-22: never says npm.packageManager runs the scripts without naming 1.81', () => {
+      const wrong = naming('npm.packageManager').filter(
+        (s) => /\b(runs?|scripts?)\b/i.test(s) && !/\b1\.81\b/.test(s) && !/\binstall/i.test(s),
+      );
+      assert.deepEqual(wrong, [], 'these sentences give `npm.packageManager` as the runner on every VS Code');
+    });
+
+    it('TB-22: resolves the runner setting for the task\'s folder', () => {
+      const found = [...naming('npm.scriptRunner'), ...naming('npm.packageManager')].filter((s) => /\bfolder/i.test(s));
+      assert.ok(found.length > 0, 'no sentence that names the npm setting says it is read for the task\'s folder');
+    });
+  });
+
+  describe('writing style', () => {
+    it('has no em dash', () => {
+      assert.deepEqual(emDashLines(readGuide()), []);
+    });
+
+    it('uses none of the banned words', () => {
+      assert.deepEqual(bannedWords(readGuide()), []);
+    });
+
+    it('names no other extension or product', () => {
+      assert.deepEqual(otherProducts(readGuide()), []);
     });
   });
 });

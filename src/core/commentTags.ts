@@ -69,12 +69,14 @@ interface TagLine {
 
 /** What the placement checks need to know about the file. */
 interface FileLayout {
-  tasksArray: Node | undefined;
-  elements: readonly Node[];
-  /** The index of the element that starts on a line, by line. */
-  elementAtLine: ReadonlyMap<number, number>;
-  /** The lines of tag lines that can be part of a stack. */
-  stackLines: ReadonlySet<number>;
+  /** Where the tasks array starts and ends, or undefined when the file has none. */
+  arrayRange: { start: number; end: number } | undefined;
+  /** Start offsets of the elements, in file order. Read once so placing a tag never touches the nodes again. */
+  elementStarts: readonly number[];
+  /** End offsets of the elements, in the same order. */
+  elementEnds: readonly number[];
+  /** The element each stack line belongs to, or undefined for a line that is not directly above a task. */
+  targetByLine: ReadonlyMap<number, number | undefined>;
 }
 
 /** Every line and block comment of `text`, in file order. */
@@ -176,23 +178,43 @@ function collectTagLines(text: string, lines: LineIndex, warnings: ParseWarning[
   return tagLines;
 }
 
-/** Where the tasks, and the tag lines that can stack above them, sit in the file. */
+/** Where the tasks, and the tag lines that can stack above them, sit in the file. Reads the nodes once. */
 function describeLayout(lines: LineIndex, tasksArray: Node | undefined, tagLines: readonly TagLine[]): FileLayout {
   const elements = tasksArray?.type === 'array' ? (tasksArray.children ?? []) : [];
+  const elementStarts: number[] = [];
+  const elementEnds: number[] = [];
   const elementAtLine = new Map<number, number>();
   elements.forEach((element, index) => {
+    elementStarts.push(element.offset);
+    elementEnds.push(element.offset + element.length);
     const line = lines.positionAt(element.offset).line;
     // With two tasks on one line, a stack above it belongs to the first.
     if (!elementAtLine.has(line)) {
       elementAtLine.set(line, index);
     }
   });
+  const stackLines = tagLines.filter((tagLine) => tagLine.startsLine).map((tagLine) => tagLine.position.line);
   return {
-    tasksArray,
-    elements,
-    elementAtLine,
-    stackLines: new Set(tagLines.filter((tagLine) => tagLine.startsLine).map((tagLine) => tagLine.position.line)),
+    arrayRange: tasksArray && { start: tasksArray.offset, end: tasksArray.offset + tasksArray.length },
+    elementStarts,
+    elementEnds,
+    targetByLine: findTargets(stackLines, elementAtLine),
   };
+}
+
+/**
+ * The element each stack line belongs to: the one that starts on the next line, or the one the next stack line points
+ * to. `stackLines` are in file order, so walking them backwards finds each target from the one below it.
+ */
+function findTargets(stackLines: readonly number[], elementAtLine: ReadonlyMap<number, number>): Map<number, number | undefined> {
+  const targets = new Map<number, number | undefined>();
+  const isStackLine = new Set(stackLines);
+  for (const line of [...stackLines].reverse()) {
+    const next = line + 1;
+    const startsHere = elementAtLine.get(next);
+    targets.set(line, startsHere ?? (isStackLine.has(next) ? targets.get(next) : undefined));
+  }
+  return targets;
 }
 
 /** Either why a tag line is ignored, or the index of the task it belongs to. */
@@ -200,34 +222,39 @@ type Placement = { reason: string; elementIndex?: undefined } | { reason?: undef
 
 /** Checks the placement rules in order and returns the first one the tag line breaks, or the element it belongs to. */
 function placeTag(layout: FileLayout, tagLine: TagLine): Placement {
-  const { tasksArray, elements } = layout;
+  const { arrayRange } = layout;
   if (!tagLine.startsLine) {
     return { reason: 'it comes after other text on its line' };
   }
-  if (!tasksArray || tagLine.offset <= tasksArray.offset || tagLine.offset >= tasksArray.offset + tasksArray.length) {
+  if (!arrayRange || tagLine.offset <= arrayRange.start || tagLine.offset >= arrayRange.end) {
     return { reason: 'it is outside the tasks array' };
   }
-  if (elements.some((element) => tagLine.offset >= element.offset && tagLine.offset < element.offset + element.length)) {
+  if (isInsideElement(layout, tagLine.offset)) {
     return { reason: 'it is inside a task' };
   }
-  const elementIndex = findTarget(layout, tagLine.position.line);
+  const elementIndex = layout.targetByLine.get(tagLine.position.line);
   if (elementIndex === undefined) {
     return { reason: 'it must be on the line directly above a task' };
   }
   return { elementIndex };
 }
 
-/** The element a stack member on `line` belongs to: walks down the stack until a task starts on the next line. */
-function findTarget(layout: FileLayout, line: number): number | undefined {
-  for (let next = line + 1; ; next++) {
-    const elementIndex = layout.elementAtLine.get(next);
-    if (elementIndex !== undefined) {
-      return elementIndex;
-    }
-    if (!layout.stackLines.has(next)) {
-      return undefined;
+/** Whether `offset` falls inside one of the elements. Binary search: the elements don't overlap and are in file order. */
+function isInsideElement(layout: FileLayout, offset: number): boolean {
+  const { elementStarts, elementEnds } = layout;
+  let low = 0;
+  let high = elementStarts.length - 1;
+  let last = -1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if ((elementStarts[middle] ?? Infinity) <= offset) {
+      last = middle;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
     }
   }
+  return last >= 0 && offset < (elementEnds[last] ?? -Infinity);
 }
 
 /** Either why a tag value is ignored, or what the tag sets. */
