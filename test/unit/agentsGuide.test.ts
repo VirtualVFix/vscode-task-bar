@@ -166,7 +166,7 @@ describe('agents guide (docs/agents-task-bar.md)', () => {
     });
 
     it('takes the detail of dev server from its tag', () => {
-      assert.equal(entryByLabel(exampleEntries(), 'dev server').commentDetail, 'Vite dev server on port 5173');
+      assert.equal(entryByLabel(exampleEntries(), 'dev server').commentDetail, 'Dev server on port 5173');
     });
 
     it('gives every visible task a detail that follows Rule 3', () => {

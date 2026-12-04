@@ -57,7 +57,7 @@ Use this for a dev server, a watcher or anything else that doesn't exit. In your
 ## Rules
 1. Give every task a `label`. Task Bar skips tasks without one. Labels must be unique within a file: Task Bar keeps the first task with a label and skips the rest.
 2. Keep labels short and stable: 1 to 3 lowercase words, such as `build`, `dev server`, `test unit`, `db migrate`. Pins made from the UI, keybindings and the `taskBar.customOrder` setting refer to the label, so renaming one silently drops them.
-3. Add a detail to every task that isn't hidden: one short line, at most about 50 characters, no trailing period. Say what the task does or the one fact users need, such as `Vite dev server on port 5173` or `Unit tests with Vitest`. Write it as a comment tag, `// @tasks.detail=<text>`, with no quotes: the text is the rest of the line. It shows next to the name in the list and as the button tooltip. A tag beats a `detail` property on the same task. VS Code's own Run Task picker shows only the property, so when a task already has a `detail`, keep it and add no tag.
+3. Add a detail to every task that isn't hidden: one short line, at most about 50 characters, no trailing period. Say what the task does or the one fact users need, such as `Dev server on port 5173` or `Run the unit tests once`. Write it as a comment tag, `// @tasks.detail=<text>`, with no quotes: the text is the rest of the line. It shows next to the name in the list and as the button tooltip. A tag beats a `detail` property on the same task. VS Code's own Run Task picker shows only the property, so when a task already has a `detail`, keep it and add no tag.
 4. Add an icon to every task the user runs often. Write it as a comment tag, `// @tasks.icon=<id>`, with an id from the table below. Use lowercase letters, digits and hyphens, and nothing else after the id except an optional `~spin`. When a task already has an `icon` property, keep it and add no tag, because VS Code uses the property for the task's terminal tab. In new tasks, use the `icon` property instead of the tag only when the icon needs a `color`, because the tag has no color. The property needs both `id` and `color`: an `icon` with only a color is ignored. A wrong name, or a name that is new in a later VS Code, shows no icon and no error. To pick an icon that isn't in the table, see the Icons section.
 5. Pin the 2 to 5 tasks the user runs every day, usually the dev server, build and tests. Don't pin one-off or rare tasks. Pinned tasks come first in the list and get a status bar button, and status bar space is small.
 6. Pin with a comment tag, `// @tasks.pin`. Use `// @tasks.pin=<short name>` to give the button a shorter name, at most about 12 characters.
@@ -108,7 +108,7 @@ For any other task, find an id in the [icon listing](https://code.visualstudio.c
   "version": "2.0.0",
   "tasks": [
     // @tasks.pin=dev
-    // @tasks.detail=Vite dev server on port 5173
+    // @tasks.detail=Dev server on port 5173
     {
       "label": "dev server",
       "type": "npm",
@@ -119,7 +119,7 @@ For any other task, find an id in the [icon listing](https://code.visualstudio.c
     },
     // @tasks.pin
     // @tasks.icon=tools
-    // @tasks.detail=Bundle the app with esbuild
+    // @tasks.detail=Bundle the app for release
     {
       "label": "build",
       "type": "npm",
@@ -129,7 +129,7 @@ For any other task, find an id in the [icon listing](https://code.visualstudio.c
     },
     // @tasks.pin=tests
     // @tasks.icon=beaker
-    // @tasks.detail=Unit tests with Vitest
+    // @tasks.detail=Run the unit tests once
     {
       "label": "test unit",
       "type": "npm",
@@ -138,7 +138,7 @@ For any other task, find an id in the [icon listing](https://code.visualstudio.c
       "problemMatcher": []
     },
     // @tasks.icon=checklist
-    // @tasks.detail=ESLint and Prettier
+    // @tasks.detail=Lint and format the sources
     {
       "label": "lint",
       "type": "npm",
@@ -146,11 +146,11 @@ For any other task, find an id in the [icon listing](https://code.visualstudio.c
       "problemMatcher": []
     },
     // @tasks.icon=beaker
-    // @tasks.detail=Vitest on the open test file
+    // @tasks.detail=Run the open test file
     {
       "label": "test current file",
       "type": "shell",
-      "command": "npx vitest run ${file}",
+      "command": "npm test -- ${file}",
       "options": {
         "statusbar": { "filePattern": "\\.test\\.ts$" }
       },

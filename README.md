@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/github/license/VirtualVFix/vscode-task-bar)](LICENSE)
 [![AI agents](https://img.shields.io/badge/AI%20agents-supported-3FB950)](docs/agents-task-bar.md)
 
-Task Bar puts the tasks of every folder in your workspace into the VS Code status bar. One main item opens a grouped task list. Tasks you pin also get a status bar button of their own. It works with one folder and with multi-root workspaces, and it replaces the Tasks extension (`actboy168.tasks`). The `options.statusbar` blocks you wrote for Tasks keep working.
+Task Bar puts the tasks of every folder in your workspace into the VS Code status bar. One main item opens a grouped task list. Tasks you pin also get a status bar button of their own. It works with one folder and with multi-root workspaces. Task Bar reads `options.statusbar` blocks in tasks.json to set a button's text, icon, colors and when it shows.
 
 ## Links
 - [Tasks in VS Code](https://code.visualstudio.com/docs/editor/tasks)
@@ -14,13 +14,11 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 - [Icons in labels, icon listing](https://code.visualstudio.com/api/references/icons-in-labels#icon-listing)
 - [Codicon browser](https://microsoft.github.io/vscode-codicons/dist/codicon.html)
 - [Theme color IDs](https://code.visualstudio.com/api/references/theme-color)
-- [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 
 ## Contents
 - [Install](#install)
 - [What it does](#what-it-does)
-  - [How it differs from Tasks](#how-it-differs-from-tasks)
 - [The task list](#the-task-list)
   - [Row actions](#row-actions)
   - [Opening the list](#opening-the-list)
@@ -45,9 +43,9 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 - [Settings](#settings)
 - [Commands](#commands)
   - [Keybindings](#keybindings)
-- [Moving from Tasks](#moving-from-tasks)
 - [Output channel](#output-channel)
 - [For AI agents](#for-ai-agents)
+- [More extensions](#more-extensions)
 - [Limits](#limits)
 
 ## Install
@@ -65,7 +63,7 @@ npm run package
 ```
 
 ## What it does
-- Reads `.vscode/tasks.json` of every workspace folder, and the `tasks` section of the `.code-workspace` file.
+- Reads `.vscode/tasks.json` of every workspace folder, and the `tasks` section of the `.code-workspace` file. It reads these files itself and asks VS Code for its task providers (npm, gulp and others) only when you run a task, so large repositories stay quick.
 - Shows one main item in the status bar. A hover shows the task list above it. A click expands the same list, or opens it as a QuickPick, as you choose. The item can be hidden.
 - Groups the list by folder, with pinned tasks first. Sorting and a scope filter are settings.
 - Gives each pinned task a status bar button with its own text, icon and colors.
@@ -80,12 +78,6 @@ The main item and the pinned task buttons. `dev` is running, `deploy` has a warn
 The task list above the main item, on hover or click, grouped by folder, with Go to Definition and Pin links on each row:
 
 ![The task list above the Tasks item](docs/images/task-list-above-item.png)
-
-### How it differs from Tasks
-- Tasks puts every task on its own button. Task Bar puts only pinned tasks on buttons. Set `taskBar.statusBar.items` to `all` to get a button for every task again.
-- Task Bar has a grouped list, a folder scope, pinning and four sort modes. Tasks has none of these.
-- Task Bar reads the task files itself. It asks VS Code for its task providers (npm, gulp and others) only when you run a task, so large repositories stay quick.
-- Tasks without a label are skipped, which Tasks didn't do. The setting names and the command ids changed. The Limits and Moving from Tasks sections below list them.
 
 ## The task list
 The QuickPick opens at the top of the window. Type to filter by name or detail. The list above the main item has the same groups and rows, see Opening the list.
@@ -188,7 +180,7 @@ Comment tags are line comments above a task. They set a pin, an icon and a detai
 "tasks": [
   // @tasks.pin=build
   // @tasks.icon=tools
-  // @tasks.detail=Compiles the app with esbuild
+  // @tasks.detail=Compiles the app
   {
     "label": "npm: build"
   },
@@ -222,7 +214,7 @@ Tag lines form a stack. Each line comment is directly above the task or directly
 
 ```jsonc
 // Builds the app. A plain comment above the stack is fine.
-// @tasks.detail=Compiles the app with esbuild
+// @tasks.detail=Compiles the app
 // @tasks.pin=build
 {
   "label": "npm: build"
@@ -364,7 +356,7 @@ The background is `options.statusbar.running.backgroundColor` while running, els
 `taskBar.statusBar.limit` is the most buttons to show. `null` means no limit and `0` means no buttons. The limit counts the buttons in the order above, so a low limit can cut the pinned tasks of a later folder. Tasks past the limit stay in the list. There is no "..." button for them.
 
 ## Options in tasks.json
-Per-task options go in `options.statusbar`. The names match Tasks.
+Per-task options go in `options.statusbar`.
 
 | Field | Type | What it does |
 |-------|------|--------------|
@@ -497,21 +489,6 @@ Add these to `keybindings.json`:
 ]
 ```
 
-## Moving from Tasks
-Task Bar doesn't read the old settings. Copy your values by hand. Turn Tasks off while you use Task Bar, or you get both sets of buttons.
-
-| Tasks | Task Bar | What changed |
-|-------|----------|--------------|
-| `tasks.statusbar.limit` | `taskBar.statusBar.limit` | Tasks past the limit stay in the list. There is no "..." button |
-| `tasks.statusbar.default.color` | `taskBar.statusBar.defaultColor` | Same meaning |
-| `tasks.statusbar.default.hide` | None | Dropped. Only pinned tasks get buttons now. Pin the tasks you want, or set `taskBar.statusBar.items` to `all` |
-| `tasks.statusbar.select.label` | `taskBar.statusBar.label` | The main item now opens the whole list. Its default is `$(checklist) Tasks` instead of `...` |
-| `tasks.statusbar.select.color` | `taskBar.statusBar.color` | Same meaning |
-| `actboy168.run-task` in a keybinding | `taskBar.runTask` | Takes a button number, a label or a task id. It doesn't take a task object |
-| `actboy168.select-task` | `taskBar.showTasks` | Opens the task list |
-
-The `options.statusbar` blocks in your task files need no change.
-
 ## Output channel
 Task Bar writes to the Task Bar channel in the Output panel. It logs:
 
@@ -525,7 +502,7 @@ Task Bar writes to the Task Bar channel in the Output panel. It logs:
 These warnings show once until you run `Task Bar: Refresh Tasks`. Two kinds repeat on every try: a task that can't run (VS Code has no task with its name, or it fails to start) logs a warning and shows a notification, and a command argument that matches no task logs a warning.
 
 ## For AI agents
-[docs/agents-task-bar.md](docs/agents-task-bar.md) tells coding agents (Claude Code, Codex, Copilot and others) how to work with your tasks. It starts with four scenarios:
+[docs/agents-task-bar.md](docs/agents-task-bar.md) tells coding agents how to work with your tasks. It starts with four scenarios:
 
 - Learn the project's commands: before it builds, tests or runs anything, the agent reads your tasks and runs the commands they run.
 - Add a task you will want: after it adds a script, a test setup or a dev server, the agent adds a task with a label, a detail and an icon. It pins one only when you ask.
@@ -545,6 +522,11 @@ https://github.com/VirtualVFix/vscode-task-bar/blob/main/docs/agents-task-bar.md
 
 Agents that can't fetch web pages need the text itself: copy the guide's Scenarios, Rules, Icons and Checklist sections into the same file instead.
 
+## More extensions
+| Extension | What it does |
+|-----------|--------------|
+| [Bookmark Hub](https://github.com/VirtualVFix/vscode-bookmark-hub) | Bookmarks in your files, with every project's bookmarks in one side bar |
+
 ## Limits
 Most of these come from what VS Code lets an extension do.
 
@@ -555,7 +537,7 @@ Most of these come from what VS Code lets an extension do.
 - A hover opened with the mouse hides on any key press. To use the keyboard in `statusBar` mode, click the main item, or focus it and press Enter. The list then stays open and Tab reaches its links.
 - The list above the item shows at most 50 tasks. Its "Show all tasks" link opens the QuickPick with the rest.
 - You can hide a single button from the status bar menu, where it is named `Task Bar: <name>`. A button that moves (new pin, other sort, changed order) can come back until you reload the window.
-- Tasks without a string `label` are skipped. The old Tasks extension matched some of them, for example npm entries with a `script`. Within one file only the first task with a given label is kept. Different folders can reuse a label.
+- Tasks without a string `label` are skipped, for example npm entries that have only a `script`. Within one file only the first task with a given label is kept. Different folders can reuse a label.
 - User-level tasks and tasks that VS Code detects by itself (npm, make, gulp) aren't listed. A task in `tasks.json` that customizes a detected task is listed.
 - Tasks in a `.code-workspace` file need a workspace saved to disk. An untitled workspace has no file to read.
 - Task Bar is off in Restricted Mode, because tasks can't run there.

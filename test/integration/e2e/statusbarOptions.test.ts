@@ -1,4 +1,4 @@
-// beta/.vscode/tasks.json is written for the reference extension: labels with icons, file-level and per-task colors,
+// beta/.vscode/tasks.json holds every options.statusbar shape: labels with icons, file-level and per-task colors,
 // platform blocks, hidden tasks, `filePattern` and running overrides. Every look is checked on the extension's real
 // status bar buttons, once with the beta tasks pinned and once with `statusBar.items: all`.
 import * as assert from 'node:assert/strict';
@@ -65,7 +65,7 @@ const MODES: readonly { readonly name: string; readonly prepare: (context: E2eCo
   { name: 'with statusBar.items all', prepare: showAll },
 ];
 
-describe('e2e: the reference-style beta tasks.json', () => {
+describe('e2e: the beta tasks.json with every options.statusbar shape', () => {
   const e2e = useE2e();
 
   it('lists lint as "$(beaker) lint" with the detail "Lint beta"', async () => {

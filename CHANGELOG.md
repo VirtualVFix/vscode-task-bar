@@ -8,9 +8,9 @@ All notable changes to Task Bar are listed here, newest first.
 
 ## Links
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
-- [Tasks, the extension Task Bar replaces](https://github.com/actboy168/vscode-tasks)
 
 ## Unreleased
+- README: the comparison and migration sections are gone, and a More extensions section lists our other extensions.
 - README: an "AI agents: supported" badge that links to the agents guide. The Project files list under the badges is gone, since the badges link to the changelog, the license and the guide.
 
 ## 0.3.1
@@ -47,7 +47,7 @@ All notable changes to Task Bar are listed here, newest first.
 - Adds the extension icon.
 
 ## 0.1.0
-- First release. Replaces the Tasks extension (`actboy168.tasks`).
+- First release.
 - Reads the tasks of every workspace folder (`.vscode/tasks.json`) and of the `.code-workspace` file.
 - One main status bar item opens a task list grouped by folder, with a Workspace group.
 - Task list rows show the icon, name, detail and a spinner while the task runs. Row actions: run, Go to Definition, Pin and Unpin.

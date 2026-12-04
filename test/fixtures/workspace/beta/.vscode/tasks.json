@@ -1,5 +1,5 @@
 {
-  // Written for the reference extension (actboy168.tasks): options.statusbar in every shape it supports.
+  // Every options.statusbar shape Task Bar supports: label icons, colors, platform blocks, hidden tasks, filePattern and running overrides.
   "version": "2.0.0",
   "options": {
     "statusbar": {
