@@ -583,6 +583,72 @@ describe('dispatch: TB-03 a folder that changes while a run waits', () => {
       assert.deepEqual(tags(host.executed), ['new build']);
     });
 
+    /** Starts a run of alpha `build` whose fetch goes stale, and hides `build` in the reload the retry waits for. */
+    async function runHiddenDuringWait() {
+      const made = pendingRun();
+      const { host, context, dispatcher, build, lint, pending } = made;
+      // VS Code still lists the task: hiding it in the task file doesn't remove it from the host.
+      host.tasks = [fresh()];
+      context.onSettle = () => {
+        context.list = [{ ...build, hidden: true }, lint];
+        return Promise.resolve();
+      };
+      const run = dispatcher.run(build);
+      await until(() => host.fetches === 1, 'the run should fetch');
+      dispatcher.dropFolder(A);
+      fetchNumber(pending, 1).resolve([stale()]);
+      await run;
+      return made;
+    }
+
+    it('TB-03 runs nothing when the reload hides the task the stale fetch was for', async () => {
+      const { host } = await runHiddenDuringWait();
+      assert.deepEqual(tags(host.executed), [], 'a task hidden during the wait ran');
+    });
+
+    it('TB-03 shows one warning naming the task when the reload hides it', async () => {
+      const { host } = await runHiddenDuringWait();
+      assert.equal(host.shown.length, 1, `shown: ${host.shown.join(' | ')}`);
+      assert.ok(host.shown[0]?.includes('"build"'), `the message should name the task: ${host.shown[0]}`);
+    });
+
+    it('TB-03 logs a warning naming the task when the reload hides it', async () => {
+      const { host } = await runHiddenDuringWait();
+      assert.ok(
+        host.warnLines.some((line) => line.includes('"build"')),
+        `the log should have a warning naming the task: ${host.warnLines.join(' | ')}`,
+      );
+    });
+
+    it('TB-03 runs nothing when the task is hidden in the entries the retry reads, with no reload pending', async () => {
+      const { host, context, dispatcher, build, lint, pending } = pendingRun();
+      host.tasks = [fresh()];
+      const run = dispatcher.run(build);
+      await until(() => host.fetches === 1, 'the run should fetch');
+      context.list = [{ ...build, hidden: true }, lint];
+      dispatcher.dropFolder(A);
+      fetchNumber(pending, 1).resolve([stale()]);
+      await run;
+      assert.deepEqual(tags(host.executed), []);
+      assert.equal(host.shown.length, 1, `shown: ${host.shown.join(' | ')}`);
+    });
+
+    it('TB-03 still runs a task the reload left visible after the wait', async () => {
+      const { host, context, dispatcher, build, lint, pending } = pendingRun();
+      host.tasks = [fresh()];
+      context.onSettle = () => {
+        context.list = [{ ...build, hidden: false, detail: 'reloaded' }, lint];
+        return Promise.resolve();
+      };
+      const run = dispatcher.run(build);
+      await until(() => host.fetches === 1, 'the run should fetch');
+      dispatcher.dropFolder(A);
+      fetchNumber(pending, 1).resolve([stale()]);
+      await run;
+      assert.deepEqual(tags(host.executed), ['fresh build']);
+      assert.deepEqual(host.shown, []);
+    });
+
     it('TB-03 does not wait for a reload on a run whose folder did not change', async () => {
       const build = shellEntry(A, 'build');
       const { host, context, dispatcher } = setup([build]);
@@ -757,6 +823,88 @@ describe('dispatch: TB-04 several tasks with the same name', () => {
     answer.resolve(host.picks[0]?.candidates.find((c) => c.tag === 'gulp'));
     await run;
     assert.deepEqual(tags(host.executed), ['gulp']);
+  });
+
+  // The one task of the entry's type has a different script, path or command than the entry asks for: it is not
+  // the entry's task, so it must not run without the user saying so.
+  describe('TB-04 one type match whose explicit field conflicts with the entry', () => {
+    const scriptCase = () => ({
+      entry: entry(A, 'build', { type: 'npm', script: 'build' }),
+      tasks: [task('npm compile', 'build', 'npm', A, { script: 'compile' }), task('gulp', 'build', 'gulp', A, { task: 'build' })],
+    });
+
+    it('TB-04 asks instead of running the one type match whose script conflicts', async () => {
+      const { entry: build, tasks } = scriptCase();
+      const { host, dispatcher } = setup([build]);
+      host.tasks = tasks;
+      await dispatcher.run(build);
+      assert.equal(host.picks.length, 1, `ran without asking: ${tags(host.executed).join(', ')}`);
+    });
+
+    it('TB-04 offers the type matches in the picker when the one type match conflicts', async () => {
+      const { entry: build, tasks } = scriptCase();
+      const { host, dispatcher } = setup([build]);
+      host.tasks = tasks;
+      await dispatcher.run(build);
+      assert.deepEqual(tags(host.picks[0]?.candidates ?? []), ['npm compile']);
+    });
+
+    it('TB-04 runs nothing when the user cancels the picker for a conflicting type match', async () => {
+      const { entry: build, tasks } = scriptCase();
+      const { host, dispatcher } = setup([build]);
+      host.tasks = tasks;
+      host.choose = () => Promise.resolve(undefined);
+      await dispatcher.run(build);
+      assert.deepEqual(tags(host.executed), []);
+    });
+
+    it('TB-04 runs the conflicting type match only after the user picks it', async () => {
+      const { entry: build, tasks } = scriptCase();
+      const { host, dispatcher } = setup([build]);
+      host.tasks = tasks;
+      host.choose = (_e, candidates) => Promise.resolve(candidates.find((c) => c.tag === 'npm compile'));
+      await dispatcher.run(build);
+      assert.deepEqual({ picks: host.picks.length, ran: tags(host.executed) }, { picks: 1, ran: ['npm compile'] });
+    });
+
+    it('TB-04 asks instead of running the one type match whose path conflicts', async () => {
+      const build = entry(A, 'build', { type: 'npm', script: 'build', path: 'packages/b' });
+      const { host, dispatcher } = setup([build]);
+      host.tasks = [task('npm a', 'build', 'npm', A, { script: 'build', path: 'packages/a' }), task('gulp', 'build', 'gulp', A, { task: 'build' })];
+      await dispatcher.run(build);
+      assert.deepEqual({ picks: host.picks.length, ran: tags(host.executed) }, { picks: 1, ran: [] });
+    });
+
+    it('TB-04 asks instead of running the one type match whose command conflicts', async () => {
+      const build = entry(A, 'build', { type: 'process', command: 'make', args: ['all'] });
+      const { host, dispatcher } = setup([build]);
+      host.tasks = [
+        task('cmake', 'build', 'cmakeTools', A, { type: 'process', command: 'cmake', args: ['all'] }),
+        task('gulp', 'build', 'gulp', A, { task: 'build' }),
+      ];
+      await dispatcher.run(build);
+      assert.deepEqual({ picks: host.picks.length, ran: tags(host.executed) }, { picks: 1, ran: [] });
+    });
+
+    it('TB-04 still runs the one type match directly when its fields agree with the entry', async () => {
+      const build = entry(A, 'build', { type: 'npm', script: 'build' });
+      const { host, dispatcher } = setup([build]);
+      host.tasks = [task('npm build', 'build', 'npm', A, { script: 'build' }), task('gulp', 'build', 'gulp', A, { task: 'build' })];
+      await dispatcher.run(build);
+      assert.deepEqual({ picks: host.picks.length, ran: tags(host.executed) }, { picks: 0, ran: ['npm build'] });
+    });
+
+    it('TB-04 still runs the one definition match among several type matches directly', async () => {
+      const build = entry(A, 'build', { type: 'npm', script: 'build', path: 'packages/b' });
+      const { host, dispatcher } = setup([build]);
+      host.tasks = [
+        task('a', 'build', 'npm', A, { script: 'build', path: 'packages/a' }),
+        task('b', 'build', 'npm', A, { script: 'build', path: 'packages/b' }),
+        task('gulp', 'build', 'gulp', A, { task: 'build' }),
+      ];
+      await dispatcher.run(build);
+      assert.deepEqual({ picks: host.picks.length, ran: tags(host.executed) }, { picks: 0, ran: ['b'] });
+    });
   });
 
   describe('TB-04 the provider order never changes which task runs silently', () => {

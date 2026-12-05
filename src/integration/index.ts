@@ -191,10 +191,26 @@ export function createServices(
 
   // Every load runs on this chain, so two reads never interleave.
   let queue: Promise<void> = Promise.resolve();
+  // Loads queued or running. `dirty` is cleared when a load starts, so it can't tell that one is still reading.
+  let pendingLoads = 0;
+  /**
+   * Queues a load. Once it ends, the held starts of tasks it found are replayed. The returned promise also waits
+   * for those writes, the chain doesn't.
+   */
   function enqueueLoad(): Promise<void> {
-    const result = queue.then(load);
-    queue = result;
-    return result;
+    pendingLoads++;
+    let replay: Promise<void> = Promise.resolve();
+    const loaded = queue.then(load).then(() => {
+      pendingLoads--;
+      replay = replayHeldStarts();
+    });
+    queue = loaded;
+    return loaded.then(() => replay);
+  }
+
+  /** True while the task files are about to be, or are being, read again. */
+  function reloadOutstanding(): boolean {
+    return dirty.size > 0 || rereadAll || pendingLoads > 0;
   }
 
   const debouncer = new Debouncer(() => {
@@ -238,8 +254,11 @@ export function createServices(
 
   // Every history write runs on this chain, so two writes never interleave their read and write.
   let historyQueue: Promise<void> = Promise.resolve();
-  /** Records a start of task `id`. Keeps the history of loaded tasks and of files whose last read can't be trusted. */
-  function enqueueHistoryWrite(id: string, startedAt: number): Promise<void> {
+  /**
+   * Records a start of task `id`. Keeps the history of loaded tasks and of files whose last read can't be trusted.
+   * A `replayed` start was held first, so it never overwrites a newer stored time.
+   */
+  function enqueueHistoryWrite(id: string, startedAt: number, replayed = false): Promise<void> {
     const result = historyQueue.then(async () => {
       if (disposed) {
         return;
@@ -247,7 +266,7 @@ export function createServices(
       try {
         const known = loadedIds();
         const keep = historyIdsToKeep(Object.keys(readHistory(memento)), known, unconfirmedKeys());
-        await recordStart(memento, id, new Set([...known, ...keep]), startedAt);
+        await recordStart(memento, id, new Set([...known, ...keep]), startedAt, replayed);
       } catch (error) {
         // The chain must never reject, or every later write would wait behind it for nothing.
         log.error('Could not save the task history', error);
@@ -257,7 +276,7 @@ export function createServices(
     return result;
   }
 
-  // Starts that arrive before the first load ends: the task may not be read yet.
+  // Starts that arrive before a load ends: the task may not be read yet.
   const startBuffer = new StartBuffer();
 
   /** A task started. Records it in the history when it is one of ours, then rebuilds the view. */
@@ -268,23 +287,28 @@ export function createServices(
       return;
     }
     const startedAt = Date.now();
-    if (startBuffer.hold({ id, startedAt })) {
-      return;
-    }
-    if (!loadedIds().has(id)) {
-      debouncer.schedule();
+    // Before the first load every start waits for it. After it, a known task is recorded now, also during a reload:
+    // replaying it later would record it twice. An unknown one waits while a reload may still find it.
+    if (startBuffer.holding || !loadedIds().has(id)) {
+      if (!startBuffer.hold({ id, startedAt }, reloadOutstanding())) {
+        // No load found the task and none is coming: it isn't one of ours.
+        debouncer.schedule();
+      }
       return;
     }
     void enqueueHistoryWrite(id, startedAt).finally(() => debouncer.schedule());
   }
 
-  /** Records the held starts of tasks the first load found, each with the time it started. */
+  /**
+   * Records the held starts of tasks the loads found, each with the time it started. A start of a task not found yet
+   * stays held while a reload is outstanding, since that reload may know it; otherwise it isn't one of ours.
+   */
   async function replayHeldStarts(): Promise<void> {
-    const starts = startBuffer.release(loadedIds());
+    const starts = startBuffer.release(loadedIds(), reloadOutstanding());
     if (starts.length === 0) {
       return;
     }
-    await Promise.all(starts.map((start) => enqueueHistoryWrite(start.id, start.startedAt)));
+    await Promise.all(starts.map((start) => enqueueHistoryWrite(start.id, start.startedAt, true)));
     debouncer.schedule();
   }
 
@@ -358,7 +382,7 @@ export function createServices(
     },
     onDidChangeView: emitter.event,
     log,
-    ready: enqueueLoad().then(replayHeldStarts),
+    ready: enqueueLoad(),
     async refresh() {
       runner.clear();
       log.resetOnce();

@@ -44,14 +44,24 @@ export async function removePin(memento: vscode.Memento, id: string): Promise<vo
   }
 }
 
-/** Stores the start time of `id` and drops history of ids not in `knownIds`, so the record stays bounded. */
-export async function recordStart(memento: vscode.Memento, id: string, knownIds: ReadonlySet<string>, now: number): Promise<void> {
+/**
+ * Stores the start time of `id` and drops history of ids not in `knownIds`, so the record stays bounded.
+ * A live start writes its own time. A `replayed` start (held, then recorded late) keeps the stored time when that
+ * is newer, so it never moves the time back behind a live start of the same task.
+ */
+export async function recordStart(
+  memento: vscode.Memento,
+  id: string,
+  knownIds: ReadonlySet<string>,
+  now: number,
+  replayed = false,
+): Promise<void> {
   const next: Record<string, number> = {};
   for (const [known, stamp] of Object.entries(readHistory(memento))) {
     if (knownIds.has(known)) {
       next[known] = stamp;
     }
   }
-  next[id] = now;
+  next[id] = replayed ? Math.max(next[id] ?? now, now) : now;
   await memento.update(STATE_KEYS.history, next);
 }

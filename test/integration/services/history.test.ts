@@ -15,9 +15,11 @@ import {
   ReadFileStub,
   RecordingMemento,
   sleep,
+  type Stubs,
   tasksJsonUri,
   terminateAllTasks,
   waitFor,
+  withAddedTask,
 } from './helpers';
 
 const RUN_TIMEOUT_MS = 8000;
@@ -68,6 +70,91 @@ function alphaPart(history: Readonly<Record<string, number>>): Record<string, nu
 function recentOrder(history: Readonly<Record<string, number>>): string[] {
   const part = alphaPart(history);
   return Object.keys(part).sort((a, b) => (part[b] ?? 0) - (part[a] ?? 0));
+}
+
+/** Runs `task` and resolves after it started and ended. Resolves with the time the start event arrived. */
+async function runToEnd(task: vscode.Task): Promise<number> {
+  let startedAt: number | undefined;
+  let ended = false;
+  const isIt = (execution: vscode.TaskExecution) => execution.task.name === task.name && execution.task.source === task.source;
+  const listeners = [
+    vscode.tasks.onDidStartTask((event) => {
+      if (isIt(event.execution) && startedAt === undefined) {
+        startedAt = Date.now();
+      }
+    }),
+    vscode.tasks.onDidEndTask((event) => {
+      if (isIt(event.execution)) {
+        ended = true;
+      }
+    }),
+  ];
+  try {
+    await vscode.tasks.executeTask(task);
+    await waitFor(() => ended, RUN_TIMEOUT_MS, `${task.name} should start and end`);
+  } finally {
+    for (const listener of listeners) {
+      listener.dispose();
+    }
+  }
+  assert.ok(startedAt !== undefined, `the start of ${task.name} should have been seen`);
+  return startedAt;
+}
+
+/**
+ * Holds reads of `uri` like `ReadFileStub.hold`, but each read returns the file as it was on disk when the read
+ * began. So a held load reads the content of its time while the test writes a newer one. Reads, holds and releases
+ * go through the returned stub.
+ */
+function snapshotReads(stubs: Stubs, uri: vscode.Uri): ReadFileStub {
+  const disk = vscode.workspace.fs;
+  const reads = new ReadFileStub(stubs);
+  const held = vscode.workspace.fs;
+  const fs: vscode.FileSystem = {
+    stat: (target) => held.stat(target),
+    readDirectory: (target) => held.readDirectory(target),
+    createDirectory: (target) => held.createDirectory(target),
+    readFile: async (target) => {
+      if (target.toString() !== uri.toString()) {
+        return held.readFile(target);
+      }
+      const snapshot = await disk.readFile(target);
+      await held.readFile(target);
+      return snapshot;
+    },
+    writeFile: (target, content) => held.writeFile(target, content),
+    delete: (target, options) => held.delete(target, options),
+    rename: (source, target, options) => held.rename(source, target, options),
+    copy: (source, target, options) => held.copy(source, target, options),
+    isWritableFileSystem: (scheme) => held.isWritableFileSystem(scheme),
+  };
+  stubs.define(vscode.workspace, 'fs', fs);
+  return reads;
+}
+
+/** Writes `text` to the tasks.json of `folder` and resolves once a file watcher saw the change, plus a margin. */
+async function writeSeen(harness: Harness, folder: vscode.WorkspaceFolder, text: string): Promise<void> {
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '.vscode/tasks.json'));
+  let seen = false;
+  const listeners = [watcher.onDidChange(() => (seen = true)), watcher.onDidCreate(() => (seen = true))];
+  try {
+    await harness.files.write(tasksJsonUri(folder).fsPath, text);
+    await waitFor(() => seen, CHANGE_TIMEOUT_MS, 'a file watcher should see the change of tasks.json');
+    // The services' watcher gets the same event; give it time to mark the file for a reload.
+    await sleep(300);
+  } finally {
+    for (const disposable of [...listeners, watcher]) {
+      disposable.dispose();
+    }
+  }
+}
+
+/** How many history writes include `id`. */
+function historyWritesOf(memento: RecordingMemento, id: string): number {
+  return memento.writes.filter((write) => {
+    const value = write.value;
+    return write.key === STATE_KEYS.history && typeof value === 'object' && value !== null && id in value;
+  }).length;
 }
 
 describe('services: history while a task file is broken', function () {
@@ -157,6 +244,34 @@ describe('services: history while a task file is broken', function () {
     assertRecovered();
   });
 
+  it('TB-05: keeps both folders\' history through an alpha tasks.json whose root is an array, read by the real parser', async () => {
+    // Valid JSON that isn't a task file, as a hand edit or a tool can leave it for a moment: its tasks only look gone.
+    const file = tasksJsonUri(alpha()).fsPath;
+    const original = await readText(file);
+    await harness.files.write(file, '[]\n');
+    const core: CoreFunctions = { parseTaskFile, buildView: harness.core.buildView };
+    const { services } = harness.start(harness.memento, core);
+    await services.ready;
+    await startBetaDeploy(harness.memento);
+    assert.deepEqual(alphaPart(storedHistory(harness.memento)), alphaPart(seededHistory()), 'the beta start should leave alpha\'s start times alone');
+    await harness.files.write(file, original);
+    await services.refresh();
+    assertRecovered();
+    assert.equal(storedHistory(harness.memento)[betaLint()], seededHistory()[betaLint()], 'beta lint should keep its original start time');
+  });
+
+  it('TB-05: prunes a task removed from a healthy file and a folder that left the workspace, read by the real parser', async () => {
+    const core: CoreFunctions = { parseTaskFile, buildView: harness.core.buildView };
+    const { services } = harness.start(harness.memento, core);
+    await services.ready;
+    await startBetaDeploy(harness.memento);
+    const stored = storedHistory(harness.memento);
+    assert.deepEqual(
+      { removed: betaRemoved() in stored, left: LEFT_FOLDER in stored, alpha: alphaPart(stored) },
+      { removed: false, left: false, alpha: alphaPart(seededHistory()) },
+    );
+  });
+
   it('prunes a task removed from a healthy file and a folder that left the workspace', async () => {
     await harness.startLoaded();
     await startBetaDeploy(harness.memento);
@@ -191,35 +306,6 @@ describe('services: task starts during the first load', function () {
     return task;
   }
 
-  /** Runs `task` and resolves after it started and ended. Resolves with the time the start event arrived. */
-  async function runToEnd(task: vscode.Task): Promise<number> {
-    let startedAt: number | undefined;
-    let ended = false;
-    const isIt = (execution: vscode.TaskExecution) => execution.task.name === task.name && execution.task.source === task.source;
-    const listeners = [
-      vscode.tasks.onDidStartTask((event) => {
-        if (isIt(event.execution) && startedAt === undefined) {
-          startedAt = Date.now();
-        }
-      }),
-      vscode.tasks.onDidEndTask((event) => {
-        if (isIt(event.execution)) {
-          ended = true;
-        }
-      }),
-    ];
-    try {
-      await vscode.tasks.executeTask(task);
-      await waitFor(() => ended, RUN_TIMEOUT_MS, `${task.name} should start and end`);
-    } finally {
-      for (const listener of listeners) {
-        listener.dispose();
-      }
-    }
-    assert.ok(startedAt !== undefined, `the start of ${task.name} should have been seen`);
-    return startedAt;
-  }
-
   /** Starts the services with alpha's tasks.json read held open. Resolves once the read began. */
   async function startHeld(memento: vscode.Memento): Promise<{ release: () => Promise<void>; isReady: () => boolean }> {
     const reads = new ReadFileStub(harness.stubs);
@@ -238,13 +324,6 @@ describe('services: task starts during the first load', function () {
       },
       isReady: () => ready,
     };
-  }
-
-  function historyWritesOf(memento: RecordingMemento, id: string): number {
-    return memento.writes.filter((write) => {
-      const value = write.value;
-      return write.key === STATE_KEYS.history && typeof value === 'object' && value !== null && id in value;
-    }).length;
   }
 
   it('TB-06: records a start that arrives during the first load once, with its own start time', async () => {
@@ -295,6 +374,143 @@ describe('services: task starts during the first load', function () {
     await load.release();
     const latest = harness.core.lastInput();
     assert.equal(latest?.running.has(alphaBuild()), false);
+  });
+
+  it('TB-06: records once a start during the first load of a task only the next load finds, when a file change made that load due', async () => {
+    const label = 'added during the first load';
+    const id = taskId(keyOf(alpha()), label);
+    const memento = new RecordingMemento();
+    const uri = tasksJsonUri(alpha());
+    const original = await readText(uri.fsPath);
+    const reads = snapshotReads(harness.stubs, uri);
+    reads.hold(uri);
+    const { services } = harness.start(memento);
+    // The first load reads alpha tasks.json without the task, and waits.
+    await waitFor(() => reads.readsOf(uri) > 0, LOAD_TIMEOUT_MS, 'the first load should start reading alpha tasks.json');
+    await writeSeen(harness, alpha(), withAddedTask(original, label));
+    const beforeRun = Date.now();
+    const seenAt = await runToEnd(new vscode.Task({ type: 'process' }, alpha(), label, 'taskBarTestSource', new vscode.ProcessExecution('node', ['-e', '']), []));
+    const releasedAt = Date.now();
+    reads.release(uri);
+    await services.ready;
+    const stamp = await waitFor(
+      () => storedHistory(memento)[id],
+      CHANGE_TIMEOUT_MS,
+      'the history should get the start after the load that finds the task',
+    );
+    assert.ok(stamp >= beforeRun && stamp <= seenAt + 100, `start time ${stamp} should be when the task started (${seenAt})`);
+    assert.ok(stamp < releasedAt, `start time ${stamp} should be before the first load ended (${releasedAt})`);
+    await sleep(500);
+    assert.equal(historyWritesOf(memento, id), 1, 'the start should be written once');
+  });
+});
+
+describe('services: task starts during a reload after startup', function () {
+  this.timeout(30000);
+  let harness: Harness;
+
+  beforeEach(async () => {
+    await terminateAllTasks();
+    harness = new Harness();
+  });
+
+  afterEach(async () => {
+    await harness.teardown();
+  });
+
+  const ADDED_LABEL = 'added after startup';
+  const alphaAdded = () => taskId(keyOf(alpha()), ADDED_LABEL);
+
+  /** A short task in alpha from a test source, so VS Code's own tasks.json reading isn't involved. */
+  function alphaTestSourceTask(name: string): vscode.Task {
+    return new vscode.Task({ type: 'process' }, alpha(), name, 'taskBarTestSource', new vscode.ProcessExecution('node', ['-e', '']), []);
+  }
+
+  /**
+   * Starts the services and waits for the first load. Then adds a task named `added after startup` to alpha's
+   * tasks.json and holds the reload that the change starts at its read. Resolves once that read began.
+   */
+  async function startThenHoldReload(memento: vscode.Memento): Promise<{ release: () => void }> {
+    const reads = new ReadFileStub(harness.stubs);
+    const uri = tasksJsonUri(alpha());
+    await harness.startLoaded(memento);
+    const readsBefore = reads.readsOf(uri);
+    reads.hold(uri);
+    const original = await readText(uri.fsPath);
+    await harness.files.write(uri.fsPath, withAddedTask(original, ADDED_LABEL));
+    await waitFor(() => reads.readsOf(uri) > readsBefore, CHANGE_TIMEOUT_MS, 'the change should start a reload of alpha tasks.json');
+    return { release: () => reads.release(uri) };
+  }
+
+  it('TB-06: records a start of a task added after startup, delivered while the reload is held, once with its own start time', async () => {
+    const memento = new RecordingMemento();
+    const reload = await startThenHoldReload(memento);
+    const beforeRun = Date.now();
+    const seenAt = await runToEnd(alphaTestSourceTask(ADDED_LABEL));
+    await sleep(500);
+    const releasedAt = Date.now();
+    reload.release();
+    const stamp = await waitFor(
+      () => storedHistory(memento)[alphaAdded()],
+      CHANGE_TIMEOUT_MS,
+      'the history should get the start of the added task after the reload',
+    );
+    assert.ok(stamp >= beforeRun && stamp <= seenAt + 100, `start time ${stamp} should be when the added task started (${seenAt})`);
+    assert.ok(stamp < releasedAt, `start time ${stamp} should be before the reload ended (${releasedAt})`);
+    await sleep(500);
+    assert.equal(historyWritesOf(memento, alphaAdded()), 1, 'the start of the added task should be written once');
+  });
+
+  it('TB-06: leaves a task in no task file out of the history replayed after a reload', async () => {
+    const memento = new RecordingMemento();
+    const reload = await startThenHoldReload(memento);
+    await runToEnd(alphaTestSourceTask('not in any task file'));
+    await runToEnd(alphaTestSourceTask(ADDED_LABEL));
+    reload.release();
+    await waitFor(() => storedHistory(memento)[alphaAdded()], CHANGE_TIMEOUT_MS, 'the added task should be replayed after the reload');
+    await sleep(300);
+    assert.ok(!(taskId(keyOf(alpha()), 'not in any task file') in storedHistory(memento)), 'a task in no task file should stay out of the history');
+  });
+
+  it('TB-06: records a start of an already loaded task during a held reload once, with its own start time', async () => {
+    const memento = new RecordingMemento();
+    const reload = await startThenHoldReload(memento);
+    const beforeRun = Date.now();
+    const seenAt = await runToEnd(alphaTestSourceTask('build'));
+    reload.release();
+    const stamp = await waitFor(() => storedHistory(memento)[alphaBuild()], CHANGE_TIMEOUT_MS, 'the history should get the start of alpha build');
+    assert.ok(stamp >= beforeRun && stamp <= seenAt + 100, `start time ${stamp} should be when alpha build started (${seenAt})`);
+    await sleep(500);
+    assert.equal(historyWritesOf(memento, alphaBuild()), 1, 'the start of alpha build should be written once');
+  });
+
+  it('TB-06: records once a start of a task that a held reload does not find and the next reload does', async () => {
+    const memento = new RecordingMemento();
+    const uri = tasksJsonUri(alpha());
+    const original = await readText(uri.fsPath);
+    const reads = snapshotReads(harness.stubs, uri);
+    await harness.startLoaded(memento);
+    // Reload B: a change without the new task. Its read takes the file as it is now, then waits.
+    const readsBefore = reads.readsOf(uri);
+    reads.hold(uri);
+    await harness.files.write(uri.fsPath, `${original}\n`);
+    await waitFor(() => reads.readsOf(uri) > readsBefore, CHANGE_TIMEOUT_MS, 'the change should start reload B of alpha tasks.json');
+    // Reload C is due: the file now has the task, which B will not see.
+    await writeSeen(harness, alpha(), withAddedTask(original, ADDED_LABEL));
+    const beforeRun = Date.now();
+    const seenAt = await runToEnd(alphaTestSourceTask(ADDED_LABEL));
+    await sleep(500);
+    const releasedAt = Date.now();
+    reads.release(uri);
+    const stamp = await waitFor(
+      () => storedHistory(memento)[alphaAdded()],
+      CHANGE_TIMEOUT_MS,
+      'the history should get the start of the added task after reload C',
+    );
+    assert.ok(stamp >= beforeRun && stamp <= seenAt + 100, `start time ${stamp} should be when the added task started (${seenAt})`);
+    assert.ok(stamp < releasedAt, `start time ${stamp} should be before reload B ended (${releasedAt})`);
+    await sleep(500);
+    assert.equal(historyWritesOf(memento, alphaAdded()), 1, 'the start of the added task should be written once');
   });
 });
 

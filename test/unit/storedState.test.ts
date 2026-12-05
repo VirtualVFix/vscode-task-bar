@@ -159,4 +159,46 @@ describe('storedState: history', () => {
     assert.deepEqual(readHistory(memento), { [alphaTest]: 1000 });
     assert.equal(memento.writes.filter((write) => write.key === STATE_KEYS.history).length, 1);
   });
+
+  it('TB-06: keeps the newer start time when an older replayed start of the same task is recorded after it', async () => {
+    const memento = new FakeMemento();
+    await recordStart(memento, alphaTest, new Set([alphaTest]), 2000);
+    await recordStart(memento, alphaTest, new Set([alphaTest]), 1000, true);
+    assert.deepEqual(readHistory(memento), { [alphaTest]: 2000 });
+  });
+
+  it('TB-06: keeps a stored newer start time when an older replayed start is recorded', async () => {
+    const memento = new FakeMemento();
+    await memento.update(STATE_KEYS.history, { [alphaTest]: 2000, [betaLint]: 1500 });
+    await recordStart(memento, alphaTest, new Set([alphaTest, betaLint]), 1000, true);
+    assert.deepEqual(readHistory(memento), { [alphaTest]: 2000, [betaLint]: 1500 });
+  });
+
+  it('TB-06: a live start writes its own time even when the stored time is later', async () => {
+    const memento = new FakeMemento();
+    await memento.update(STATE_KEYS.history, { [alphaTest]: 2000 });
+    await recordStart(memento, alphaTest, new Set([alphaTest]), 1000);
+    assert.deepEqual(readHistory(memento), { [alphaTest]: 1000 });
+  });
+
+  it('TB-06: still records an older start of another task', async () => {
+    const memento = new FakeMemento();
+    await recordStart(memento, alphaTest, new Set([alphaTest, betaLint]), 2000);
+    await recordStart(memento, betaLint, new Set([alphaTest, betaLint]), 1000);
+    assert.deepEqual(readHistory(memento), { [alphaTest]: 2000, [betaLint]: 1000 });
+  });
+
+  it('TB-06: keeps the time of a start recorded at once when an older held start of the task is replayed after it', async () => {
+    const memento = new FakeMemento();
+    const buffer = new StartBuffer();
+    buffer.release(new Set([alphaTest]));
+    const known = new Set([alphaTest]);
+    // Held while a reload was outstanding, then the task loaded and started again before the replay.
+    buffer.hold({ id: alphaTest, startedAt: 5000 }, true);
+    await recordStart(memento, alphaTest, known, 6000);
+    for (const start of buffer.release(known)) {
+      await recordStart(memento, start.id, known, start.startedAt, true);
+    }
+    assert.deepEqual(readHistory(memento), { [alphaTest]: 6000 });
+  });
 });

@@ -52,7 +52,7 @@
         },
         "hide": {
           "type": "boolean",
-          "description": "Hides the task from the Task Bar list and the status bar. False when left out."
+          "description": "Hides the task from the Task Bar list and the status bar. A task without its own value inherits one from the file-level options or a platform block (windows, osx, linux). False only when nothing sets it."
         },
         "filePattern": {
           "type": "string",

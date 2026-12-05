@@ -5,7 +5,88 @@ import * as vscode from 'vscode';
 import { taskId, WORKSPACE_FOLDER_KEY } from '../../../src/model';
 import { CHANGE_TIMEOUT_MS, Harness, readText, sleep, waitFor, withAddedTask, workspaceFileUri } from './helpers';
 
-const FOLDER_TIMEOUT_MS = 8000;
+/** The afterEach budget. Long, because a slow CI runner can take many seconds to apply a folder change. */
+const RESTORE_HOOK_TIMEOUT_MS = 60000;
+
+/** Part of the hook budget kept for harness.teardown and the temp dir cleanup after a failed wait. */
+const TEARDOWN_RESERVE_MS = 15000;
+
+/** How often VS Code may refuse a folder change before the test gives up. */
+const MAX_REFUSED_CHANGES = 5;
+
+/** One call of `updateWorkspaceFolders`. */
+interface FolderChange {
+  start: number;
+  deleteCount: number;
+  add?: { uri: vscode.Uri };
+}
+
+/** A pending wait for the next `onDidChangeWorkspaceFolders` event. */
+interface FolderChangeWait {
+  changed: Promise<void>;
+  dispose(): void;
+}
+
+/**
+ * Subscribes to the next folder change event right away. Without a `deadline` it waits until
+ * mocha's own timeout, so a slow runner is never cut off by a cap of ours.
+ */
+function nextFolderChange(deadline: number | undefined, message: string): FolderChangeWait {
+  let listener: vscode.Disposable | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const dispose = (): void => {
+    listener?.dispose();
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  };
+  const changed = new Promise<void>((resolve, reject) => {
+    listener = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      dispose();
+      resolve();
+    });
+    if (deadline !== undefined) {
+      timer = setTimeout(
+        () => {
+          dispose();
+          reject(new Error(`Timed out waiting for a workspace folder change: ${message}`));
+        },
+        Math.max(0, deadline - Date.now()),
+      );
+    }
+  });
+  return { changed, dispose };
+}
+
+/**
+ * Applies folder changes until `done()` holds. VS Code refuses a call (returns false) while an
+ * earlier change is still being applied, so a refusal waits for the next folder event and asks
+ * again, up to MAX_REFUSED_CHANGES times. `request` is read again on every attempt because the
+ * folder indexes move; it returns undefined when there is nothing to change.
+ */
+async function changeFolders(request: () => FolderChange | undefined, done: () => boolean, deadline: number | undefined, message: string): Promise<void> {
+  let refused = 0;
+  while (!done()) {
+    const change = request();
+    if (!change) {
+      return;
+    }
+    // Subscribe before the call so no event can slip by.
+    const wait = nextFolderChange(deadline, message);
+    try {
+      const accepted = vscode.workspace.updateWorkspaceFolders(change.start, change.deleteCount, ...(change.add ? [change.add] : []));
+      if (!accepted) {
+        refused += 1;
+        if (refused > MAX_REFUSED_CHANGES) {
+          throw new Error(`VS Code refused the workspace folder change ${refused} times: ${message}`);
+        }
+      }
+      await wait.changed;
+    } finally {
+      wait.dispose();
+    }
+  }
+}
 
 describe('services: workspace file watcher', () => {
   let harness: Harness;
@@ -59,20 +140,23 @@ describe('services: workspace folders', function () {
     await harness.files.save(workspaceFileUri().fsPath);
   });
 
-  afterEach(async () => {
+  afterEach(async function () {
+    this.timeout(RESTORE_HOOK_TIMEOUT_MS);
+    // Our own deadline sits before the hook timeout, so a stuck wait still reaches the teardown below.
+    const deadline = Date.now() + RESTORE_HOOK_TIMEOUT_MS - TEARDOWN_RESERVE_MS;
     // A failed restore must fail here: later suites in this window would run with three folders.
     let restoreError: unknown;
     try {
-      const folders = vscode.workspace.workspaceFolders ?? [];
-      const added = folders.findIndex((f) => !originalFolders.includes(f.uri.fsPath));
-      if (added >= 0) {
-        vscode.workspace.updateWorkspaceFolders(added, folders.length - added);
-        await waitFor(
-          () => folderPaths().join('\n') === originalFolders.join('\n'),
-          FOLDER_TIMEOUT_MS,
-          'the workspace should be back to alpha and beta',
-        );
-      }
+      await changeFolders(
+        () => {
+          const folders = vscode.workspace.workspaceFolders ?? [];
+          const added = folders.findIndex((f) => !originalFolders.includes(f.uri.fsPath));
+          return added >= 0 ? { start: added, deleteCount: folders.length - added } : undefined;
+        },
+        () => folderPaths().join('\n') === originalFolders.join('\n'),
+        deadline,
+        'the workspace should be back to alpha and beta',
+      );
       if (tempDir) {
         // VS Code writes the folder list to the .code-workspace file after the folders change.
         // Wait for that write, or FileGuard's restore below races it and loses.
@@ -80,7 +164,7 @@ describe('services: workspace folders', function () {
         const workspaceFile = workspaceFileUri().fsPath;
         await waitFor(
           () => !readFileSync(workspaceFile, 'utf8').includes(tempName),
-          FOLDER_TIMEOUT_MS,
+          Math.max(0, deadline - Date.now()),
           'VS Code should write the restored folder list to the .code-workspace file',
         );
       }
@@ -108,13 +192,20 @@ describe('services: workspace folders', function () {
   }
 
   async function appendFolder(uri: vscode.Uri): Promise<string> {
-    const count = vscode.workspace.workspaceFolders?.length ?? 0;
-    assert.ok(vscode.workspace.updateWorkspaceFolders(count, 0, { uri }), 'VS Code should accept the new folder');
-    const folder = await waitFor(
-      () => vscode.workspace.workspaceFolders?.find((f) => f.uri.fsPath === uri.fsPath),
-      FOLDER_TIMEOUT_MS,
+    const find = () => vscode.workspace.workspaceFolders?.find((f) => f.uri.fsPath === uri.fsPath);
+    // No deadline of our own: mocha's test timeout is the limit.
+    await changeFolders(
+      () => ({
+        start: vscode.workspace.workspaceFolders?.length ?? 0,
+        deleteCount: 0,
+        add: { uri },
+      }),
+      () => find() !== undefined,
+      undefined,
       'the new folder should be added',
     );
+    const folder = find();
+    assert.ok(folder, 'the new folder should be in the workspace');
     return folder.uri.toString();
   }
 
@@ -155,8 +246,13 @@ describe('services: workspace folders', function () {
     const key = await appendFolder(uri);
     await harness.nextInput((i) => i.entries.some((e) => e.id === taskId(key, 'gamma task')), 'the added folder should be read first', CHANGE_TIMEOUT_MS, before);
     before = harness.core.viewInputs.length;
-    const index = (vscode.workspace.workspaceFolders ?? []).findIndex((f) => f.uri.toString() === key);
-    assert.ok(vscode.workspace.updateWorkspaceFolders(index, 1), 'VS Code should accept the removal');
+    const indexOfKey = () => (vscode.workspace.workspaceFolders ?? []).findIndex((f) => f.uri.toString() === key);
+    await changeFolders(
+      () => (indexOfKey() >= 0 ? { start: indexOfKey(), deleteCount: 1 } : undefined),
+      () => indexOfKey() < 0,
+      undefined,
+      'the added folder should be removed',
+    );
     await harness.nextInput(
       (i) => !i.folders.some((f) => f.key === key) && !i.entries.some((e) => e.folderKey === key),
       'the removed folder and its tasks should leave the view',

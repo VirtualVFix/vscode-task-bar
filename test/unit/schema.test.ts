@@ -2,6 +2,8 @@
 import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { parseTaskFile } from '../../src/core/parse';
+import { WORKSPACE_FOLDER_KEY, type TaskEntry, type TaskFileSource } from '../../src/model';
 
 const SCHEMA_DIR = path.resolve(__dirname, '../../../schemas');
 
@@ -81,6 +83,54 @@ function findHideSchemas(file: string): FoundHide[] {
   return found;
 }
 
+/** The help text of a property schema: its `markdownDescription`, else its `description`. */
+function helpText(schema: Record<string, unknown>): string | undefined {
+  const text = schema.markdownDescription ?? schema.description;
+  return typeof text === 'string' ? text : undefined;
+}
+
+/** The two task file shapes the schemas cover, and how to build a file of each around the file-level fields. */
+interface FileShape {
+  name: string;
+  source: TaskFileSource;
+  /** The file text, with `fileLevel` as the object that holds the file-level `options`, platform blocks and `tasks`. */
+  text: (fileLevel: Record<string, unknown>) => string;
+}
+
+const FILE_SHAPES: readonly FileShape[] = [
+  {
+    name: 'tasks.json',
+    source: { folderKey: 'file:///ws/alpha', fileUri: 'file:///ws/alpha/.vscode/tasks.json', kind: 'tasksJson', platform: 'linux' },
+    text: (fileLevel) => JSON.stringify({ version: '2.0.0', ...fileLevel }, null, 2),
+  },
+  {
+    name: '.code-workspace',
+    source: { folderKey: WORKSPACE_FOLDER_KEY, fileUri: 'file:///ws/my.code-workspace', kind: 'workspaceFile', platform: 'linux' },
+    text: (fileLevel) => JSON.stringify({ folders: [{ path: 'alpha' }], tasks: { version: '2.0.0', ...fileLevel } }, null, 2),
+  },
+];
+
+/** The entry labeled `label` that `shape` gives for `fileLevel`, failing the test when there is none. */
+function parsedEntry(shape: FileShape, fileLevel: Record<string, unknown>, label: string): TaskEntry {
+  const result = parseTaskFile(shape.text(fileLevel), shape.source);
+  const entry = result.entries.find((e) => e.label === label);
+  assert.ok(entry, `no entry labeled ${label} in ${JSON.stringify(result)}`);
+  return entry;
+}
+
+/** `options.statusbar.hide: true`, as a file, task or platform block holds it. */
+const HIDE_TRUE = { options: { statusbar: { hide: true } } };
+
+/** The help text of every `hide` property reachable from any contributed schema, with the path that led to it. */
+function allHideHelp(): { where: string; text: string | undefined }[] {
+  // Both schema files reach the same definition, so keep each path once.
+  const byWhere = new Map<string, string | undefined>();
+  for (const hide of SCHEMA_FILES.flatMap((file) => findHideSchemas(file))) {
+    byWhere.set(hide.where, helpText(hide.schema));
+  }
+  return [...byWhere].map(([where, text]) => ({ where, text }));
+}
+
 describe('contributed JSON schemas', () => {
   for (const file of SCHEMA_FILES) {
     it(`reaches at least one options.statusbar.hide property from ${file}`, () => {
@@ -101,4 +151,88 @@ describe('contributed JSON schemas', () => {
       assert.deepEqual(notBoolean, []);
     });
   }
+
+  describe('TB-24: hide inherits, as the parser reads it', () => {
+    for (const shape of FILE_SHAPES) {
+      it(`TB-24: hides a task with no hide of its own when the file-level options.statusbar.hide is true (${shape.name})`, () => {
+        const entry = parsedEntry(shape, { ...HIDE_TRUE, tasks: [{ label: 'build' }] }, 'build');
+        assert.equal(entry.hidden, true);
+      });
+
+      it(`TB-24: hides a task with no hide of its own when the file-level platform block sets options.statusbar.hide (${shape.name})`, () => {
+        const entry = parsedEntry(shape, { linux: HIDE_TRUE, tasks: [{ label: 'build' }] }, 'build');
+        assert.equal(entry.hidden, true);
+      });
+
+      it(`TB-24: hides a task with no hide of its own when its platform block sets options.statusbar.hide (${shape.name})`, () => {
+        const entry = parsedEntry(shape, { tasks: [{ label: 'build', linux: HIDE_TRUE }] }, 'build');
+        assert.equal(entry.hidden, true);
+      });
+
+      it(`TB-24: ignores the hide of another platform's block (${shape.name})`, () => {
+        const entry = parsedEntry(shape, { windows: HIDE_TRUE, osx: HIDE_TRUE, tasks: [{ label: 'build', windows: HIDE_TRUE }] }, 'build');
+        assert.equal(entry.hidden, false);
+      });
+
+      it(`TB-24: shows a task when nothing sets hide (${shape.name})`, () => {
+        const entry = parsedEntry(shape, { options: { statusbar: { label: 'B' } }, tasks: [{ label: 'build' }] }, 'build');
+        assert.equal(entry.hidden, false);
+      });
+
+      it(`TB-24: shows a task whose own hide: false overrides an inherited true (${shape.name})`, () => {
+        const task = { label: 'build', options: { statusbar: { hide: false } } };
+        const entry = parsedEntry(shape, { ...HIDE_TRUE, linux: HIDE_TRUE, tasks: [task] }, 'build');
+        assert.equal(entry.hidden, false);
+      });
+    }
+  });
+
+  describe('TB-24: hide help text matches the inheritance', () => {
+    // The parser hides a task with no hide of its own when the file level or a platform block sets it (tests above),
+    // so the help of every hide property must say so, and must not claim a plain "false when left out".
+    it('TB-24: every hide property has help text', () => {
+      const without = allHideHelp()
+        .filter((hide) => hide.text === undefined || hide.text.trim() === '')
+        .map((hide) => hide.where);
+      assert.deepEqual(without, []);
+    });
+
+    it('TB-24: the hide help says the value is inherited', () => {
+      const missing = allHideHelp()
+        .filter((hide) => !/\binherit/i.test(hide.text ?? ''))
+        .map((hide) => `${hide.where}: ${hide.text ?? ''}`);
+      assert.deepEqual(missing, [], 'the help must say a hide set higher up is inherited');
+    });
+
+    it('TB-24: the hide help names the file-level options as a source of the inherited value', () => {
+      const missing = allHideHelp()
+        .filter((hide) => !/\bfile[- ]level\b|\bthe file's\b|\bwhole file\b/i.test(hide.text ?? ''))
+        .map((hide) => `${hide.where}: ${hide.text ?? ''}`);
+      assert.deepEqual(missing, [], 'the help must name the file-level options.statusbar as a source');
+    });
+
+    it('TB-24: the hide help names the platform blocks as a source of the inherited value', () => {
+      const missing = allHideHelp()
+        .filter((hide) => !/\bplatform\b/i.test(hide.text ?? ''))
+        .map((hide) => `${hide.where}: ${hide.text ?? ''}`);
+      assert.deepEqual(missing, [], 'the help must name the platform blocks (windows, osx, linux) as a source');
+    });
+
+    it('TB-24: the hide help says the value is false only when nothing sets it', () => {
+      const missing = allHideHelp()
+        .filter((hide) => {
+          const text = hide.text ?? '';
+          return !(/\bfalse\b/i.test(text) && /\b(nothing|no level|none of them|no block)\b/i.test(text));
+        })
+        .map((hide) => `${hide.where}: ${hide.text ?? ''}`);
+      assert.deepEqual(missing, [], 'the help must say hide is false only when nothing sets it');
+    });
+
+    it('TB-24: the hide help does not say a plain "False when left out."', () => {
+      const plain = allHideHelp()
+        .filter((hide) => /\bFalse when (it is )?left out\./i.test(hide.text ?? ''))
+        .map((hide) => `${hide.where}: ${hide.text ?? ''}`);
+      assert.deepEqual(plain, [], 'a task with no hide of its own can inherit true, so "False when left out." is wrong');
+    });
+  });
 });
