@@ -9,7 +9,7 @@ All notable changes to Task Bar are listed here, newest first.
 ## Links
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 
-## Unreleased
+## 0.3.2
 - When VS Code has several tasks with one name in a folder, Task Bar prefers the one from `tasks.json`, narrows the rest by `type` and the fields both sides have, and asks with a picker that shows each task's source, type and command when more than one is left. Escape cancels. Before, it ran the first one and logged a warning.
 - A run is cancelled with a warning when its task file changes while the task starts. Task Bar looks the task up again once first, so a task that is still in the file runs.
 - A task that is hidden in its task file while a run waits for the file to reload doesn't run. A warning says it is hidden now.
