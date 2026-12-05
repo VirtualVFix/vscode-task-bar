@@ -571,6 +571,7 @@ Agents that can't fetch web pages need the text itself: copy the guide's Scenari
 | Extension | What it does |
 |-----------|--------------|
 | [Bookmark Hub](https://github.com/VirtualVFix/vscode-bookmark-hub) | Bookmarks in your files, with every project's bookmarks in one side bar |
+| [History Keeper](https://github.com/VirtualVFix/vscode-history-keeper) | Keeps a local version of each file on every save, with a History view to compare and restore |
 
 ## Limits
 Most of these come from what VS Code lets an extension do.

@@ -34,7 +34,8 @@ All notable changes to Task Bar are listed here, newest first.
 - The `.vsix` includes `ThirdPartyNotices.txt` with the notice of `jsonc-parser`. Dev dependency advisories are handled with npm `overrides`. Two minimatch advisories without a fix are listed in the release doc.
 - The test scripts clear `out/` first, and the test profiles turn chat features off.
 - Doc comments on the shared types and functions in `src/model.ts`, `src/contracts.ts` and `src/constants.ts`.
-- README: the comparison and migration sections are gone, and a More extensions section lists our other extensions.
+- README: the comparison and migration sections are gone, and a More extensions section lists our other extensions, now with History Keeper.
+- `.vscodeignore` is an allowlist: it leaves out everything, then names the nine files the `.vsix` ships. A stray local file, such as `release-asset.json` or a scratch note, no longer gets into a package built from the checkout.
 - README: an "AI agents: supported" badge that links to the agents guide. The Project files list under the badges is gone, since the badges link to the changelog, the license and the guide.
 
 ## 0.3.1

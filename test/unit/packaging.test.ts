@@ -245,6 +245,82 @@ describe('TB-21: the bundled parser keeps its license notice', () => {
 
 // ---------------------------------------------------------------------------------------------
 
+describe('Packaging: .vscodeignore is an allowlist', () => {
+  // Every file the .vsix ships. vsce always adds package.json and README.md, the rest must be named.
+  const SHIPPED = [
+    'CHANGELOG.md',
+    'LICENSE',
+    'README.md',
+    'ThirdPartyNotices.txt',
+    'dist/extension.js',
+    'images/icon.png',
+    'package.json',
+    'schemas/code-workspace.schema.json',
+    'schemas/tasks.schema.json',
+  ];
+
+  /** The files the locked vsce would package from `cwd`, sorted. */
+  function listed(cwd: string, ...args: string[]): string[] {
+    const vsce = path.join(ROOT, 'node_modules', '@vscode', 'vsce', 'vsce');
+    const output = execFileSync(process.execPath, [vsce, 'ls', ...args], { cwd, encoding: 'utf8', timeout: 60000 });
+    return output
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l !== '')
+      .sort();
+  }
+
+  it('Packaging: .vscodeignore leaves out everything, then names each shipped file', () => {
+    const lines = readFileSync(path.join(ROOT, '.vscodeignore'), 'utf8')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l !== '' && !l.startsWith('#'));
+    assert.equal(lines[0], '**');
+    assert.deepEqual(lines.slice(1).sort(), SHIPPED.map((f) => `!${f}`).sort());
+  });
+
+  it('Packaging: a stray local file next to the shipped ones stays out of the .vsix', function () {
+    this.timeout(90000);
+    // vsce reads no git ignores, so an untracked file in the checkout ships unless .vscodeignore keeps it out.
+    withTempDir('task-bar-vsix-stray-', (dir) => {
+      cpSync(path.join(ROOT, '.vscodeignore'), path.join(dir, '.vscodeignore'));
+      cpSync(path.join(ROOT, 'LICENSE'), path.join(dir, 'LICENSE'));
+      const pkg = { name: 'sample', version: '1.0.0', publisher: 'sample', engines: { vscode: '^1.81.0' }, icon: 'images/icon.png' };
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg));
+      const stray = [
+        'notes.txt',
+        '.claude/settings.local.json',
+        '.env',
+        'dist/extension.js.map',
+        'dist/other.js',
+        'images/icon.svg',
+        'schemas/draft.json',
+        'src/extension.ts',
+        'docs/x.md',
+        'release-notes.md',
+        'release-asset.json',
+      ];
+      for (const file of [...SHIPPED.filter((f) => f !== 'LICENSE' && f !== 'package.json'), ...stray]) {
+        mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        writeFileSync(path.join(dir, file), 'x\n');
+      }
+      assert.deepEqual(listed(dir, '--no-dependencies'), [...SHIPPED].sort());
+    });
+  });
+
+  it('Packaging: the checkout packages exactly the shipped files', function () {
+    this.timeout(90000);
+    // dist/extension.js is there only after a bundle, so it may be missing, but nothing else may.
+    const files = listed(ROOT);
+    assert.deepEqual(
+      files.filter((f) => f !== 'dist/extension.js'),
+      SHIPPED.filter((f) => f !== 'dist/extension.js').sort(),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+
 describe('TB-23: no locked dev tool inside a known advisory range', () => {
   /** A numeric x.y.z version; a prerelease sorts before its release. */
   type Version = [number, number, number, string];
