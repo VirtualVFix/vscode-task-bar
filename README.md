@@ -160,6 +160,10 @@ Set `taskBar.list.sort` or `taskBar.pinned.sort` to `custom` in your user or wor
 ## Tasks view
 The Tasks view is a second place for your tasks: a Task Bar icon in the activity bar that opens a list at the full height of the side bar. It is off by default. Set `taskBar.view.enabled` to `true` to turn it on, and to `false` to turn it off again. Neither needs a reload. The status bar main item, the task buttons and the task list above the item are the same with the view on or off.
 
+The Tasks view, grouped by folder, with each task's icon and detail. `dev` is running:
+
+![The Tasks view in the side bar, opened from the Task Bar icon in the activity bar](docs/images/tasks-view.png)
+
 You can drag the view to another place, like any VS Code view. Task Bar is off in Restricted Mode, so the view is too.
 
 ### What the rows show
