@@ -3,7 +3,7 @@
 
 > [README.md](../README.md): every Task Bar feature, setting and limit
 
-Instructions for AI coding agents that work in a project whose users run the Task Bar extension (`virtualvfix.vscode-task-bar`). Task Bar reads `.vscode/tasks.json` and the `tasks` section of `.code-workspace` files, shows the tasks in a list from the status bar, and gives pinned tasks a status bar button. The guide covers when to use the user's tasks, in four scenarios, and how to write tasks that read well there. Everything here is plain `tasks.json`, so VS Code's own Run Task keeps working. The comment tags are read by Task Bar only: VS Code ignores them, and its Run Task picker and terminal tabs use the `detail` and `icon` properties.
+Instructions for AI coding agents that work in a project whose users run the Task Bar extension (`virtualvfix.vscode-task-bar`). Task Bar reads `.vscode/tasks.json` and the `tasks` section of `.code-workspace` files, shows the tasks in a list from the status bar, and gives pinned tasks a status bar button. When the user turns it on, the same tasks also show in a Tasks view in the side bar. The guide covers when to use the user's tasks, in four scenarios, and how to write tasks that read well there. Everything here is plain `tasks.json`, so VS Code's own Run Task keeps working. The comment tags are read by Task Bar only: VS Code ignores them, and its Run Task picker and terminal tabs use the `detail` and `icon` properties.
 
 ## Links
 - [Tasks in VS Code](https://code.visualstudio.com/docs/editor/tasks)

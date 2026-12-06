@@ -114,6 +114,11 @@ describe('ui createUi', () => {
     assert.equal(created.statusBar.mainItem, undefined);
   });
 
+  it('creates no Tasks view without the tasksView option', () => {
+    // The real extension owns `taskBar.tasks`, so a UI on fake services must never register it a second time.
+    assert.equal(create().tasksView, undefined);
+  });
+
   describe('when the services become ready later', () => {
     function createDeferred(): TaskBarUi {
       fake = new FakeServices(view(), { deferReady: true });

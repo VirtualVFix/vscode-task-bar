@@ -2,11 +2,12 @@
 // settings, stored state, editors and tasks back after each test. The `e2e-single` tests import this file too.
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
-import { CONFIG_SECTION, COMMANDS, EXTENSION_ID, STATE_KEYS } from '../../../src/constants';
+import { CONFIG_SECTION, COMMANDS, EXTENSION_ID, STATE_KEYS, TASKS_VIEW_ID } from '../../../src/constants';
 import type { TaskBarExtensionApi, TaskBarServices } from '../../../src/contracts';
 import type { TaskItem, TaskView } from '../../../src/model';
 import type { TaskBarUi } from '../../../src/ui';
 import type { TaskPickItem } from '../../../src/ui/quickPick';
+import type { TasksViewHandle } from '../../../src/ui/tasksView';
 
 /** How long a test waits for a rebuild after a setting, pin or editor change. The rebuild itself is debounced 150 ms. */
 export const VIEW_TIMEOUT_MS = 5000;
@@ -376,6 +377,57 @@ export function useE2e(): () => E2eContext {
     assert.ok(current, 'the e2e context exists only inside a test');
     return current;
   };
+}
+
+/** The Tasks view of the real UI. Fails the test when the UI has none. */
+export function tasksViewOf(ui: TaskBarUi): TasksViewHandle {
+  const handle = ui.tasksView;
+  assert.ok(handle, 'the real UI should expose its Tasks view as ui.tasksView');
+  return handle;
+}
+
+/** The child ids of `parent` in the Tasks view, the root rows for undefined. */
+export async function treeChildren(handle: TasksViewHandle, parent?: string): Promise<string[]> {
+  return (await handle.provider.getChildren(parent)) ?? [];
+}
+
+/** The tree item of the row `id` in the Tasks view. */
+export async function treeItemOf(handle: TasksViewHandle, id: string): Promise<vscode.TreeItem> {
+  return handle.provider.getTreeItem(id);
+}
+
+/** The text of a tree item label, whichever form it takes. */
+export function treeLabel(item: vscode.TreeItem): string | undefined {
+  const label = item.label;
+  return typeof label === 'string' ? label : label?.label;
+}
+
+/** The labels of the rows `ids` in the Tasks view, in order. */
+export async function treeLabels(handle: TasksViewHandle, ids: readonly string[]): Promise<(string | undefined)[]> {
+  return Promise.all(ids.map(async (id) => treeLabel(await treeItemOf(handle, id))));
+}
+
+/** Runs the Tasks view's focus command. A failure is ignored: the command exists only while the view is enabled. */
+export async function focusTasksView(): Promise<void> {
+  await vscode.commands.executeCommand(`${TASKS_VIEW_ID}.focus`).then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
+/**
+ * Opens the Tasks view with its focus command and waits until VS Code shows it. Retries the command, since VS Code
+ * adds the view a moment after `taskBar.view.enabled` turns on.
+ */
+export async function openTasksView(handle: TasksViewHandle, timeoutMs = VIEW_TIMEOUT_MS): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!handle.treeView.visible) {
+    if (Date.now() >= deadline) {
+      assert.fail(`timed out after ${timeoutMs} ms: the Tasks view should become visible`);
+    }
+    await focusTasksView();
+    await sleep(100);
+  }
 }
 
 /** The label `platform` shows on this OS: its `osx`, `windows` or `linux` block. */

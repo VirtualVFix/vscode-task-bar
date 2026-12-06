@@ -8,7 +8,7 @@ import { createUi } from './ui';
 /** Creates the services and the UI, registers the commands and returns the services for the tests. */
 export function activate(context: vscode.ExtensionContext): TaskBarExtensionApi {
   const services = createServices(context);
-  const ui = createUi(services);
+  const ui = createUi(services, { tasksView: true });
   // Disposed in this order, so the commands and the UI let go of the services before the services shut down.
   context.subscriptions.push(registerCommands(ui.handlers), ui, services);
   if (context.extensionMode === vscode.ExtensionMode.Test) {

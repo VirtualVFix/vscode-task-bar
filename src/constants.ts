@@ -21,7 +21,14 @@ export const COMMANDS = {
   pinItem: 'taskBar.pinItem',
   /** Internal. Arg: a task id. A comment pin opens the file at the comment instead. */
   unpinItem: 'taskBar.unpinItem',
+  /** Internal. Arg: a task id or label. Opens the task file at the comment that pins the task. */
+  revealPinComment: 'taskBar.revealPinComment',
 } as const;
+
+/** The activity bar container of the Tasks view. */
+export const VIEW_CONTAINER_ID = 'taskBar';
+/** The Tasks view in the side bar, shown while `taskBar.view.enabled` is on. */
+export const TASKS_VIEW_ID = 'taskBar.tasks';
 
 /** VS Code's own Run Task picker, opened by the last row of the list. */
 export const VSCODE_RUN_TASK_COMMAND = 'workbench.action.tasks.runTask';
