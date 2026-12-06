@@ -253,6 +253,8 @@ describe('Packaging: .vscodeignore is an allowlist', () => {
     'README.md',
     'ThirdPartyNotices.txt',
     'dist/extension.js',
+    // The activity bar icon of the Tasks view. VS Code loads it from the installed extension.
+    'images/activitybar.svg',
     'images/icon.png',
     'package.json',
     'schemas/code-workspace.schema.json',

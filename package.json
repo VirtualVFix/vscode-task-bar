@@ -71,17 +71,51 @@
       {
         "command": "taskBar.goToDefinition",
         "title": "Go to Task Definition",
-        "category": "Task Bar"
+        "category": "Task Bar",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "taskBar.pinItem",
         "title": "Pin",
-        "category": "Task Bar"
+        "category": "Task Bar",
+        "icon": "$(pin)"
       },
       {
         "command": "taskBar.unpinItem",
         "title": "Unpin",
-        "category": "Task Bar"
+        "category": "Task Bar",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "taskBar.revealPinComment",
+        "title": "Open Pin Comment",
+        "category": "Task Bar",
+        "icon": "$(pinned)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "taskBar",
+          "title": "Task Bar",
+          "icon": "images/activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "taskBar": [
+        {
+          "id": "taskBar.tasks",
+          "name": "Tasks",
+          "icon": "images/activitybar.svg",
+          "when": "config.taskBar.view.enabled || taskBar.viewEnabled"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "taskBar.tasks",
+        "contents": "No tasks found. Add tasks to .vscode/tasks.json. If the Scope setting of Task Bar is set to current, only the tasks of the current folder show.\n[Configure Tasks](command:workbench.action.tasks.configureTaskRunner)"
       }
     ],
     "menus": {
@@ -101,12 +135,70 @@
         {
           "command": "taskBar.unpinItem",
           "when": "false"
+        },
+        {
+          "command": "taskBar.revealPinComment",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "taskBar.refresh",
+          "when": "view == taskBar.tasks",
+          "group": "navigation@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "taskBar.goToDefinition",
+          "when": "view == taskBar.tasks && viewItem =~ /^taskBar\\.task\\./",
+          "group": "inline@1"
+        },
+        {
+          "command": "taskBar.pinItem",
+          "when": "view == taskBar.tasks && viewItem == taskBar.task.unpinned",
+          "group": "inline@2"
+        },
+        {
+          "command": "taskBar.unpinItem",
+          "when": "view == taskBar.tasks && viewItem == taskBar.task.pinned",
+          "group": "inline@2"
+        },
+        {
+          "command": "taskBar.revealPinComment",
+          "when": "view == taskBar.tasks && viewItem == taskBar.task.commentPin",
+          "group": "inline@2"
+        },
+        {
+          "command": "taskBar.goToDefinition",
+          "when": "view == taskBar.tasks && viewItem =~ /^taskBar\\.task\\./",
+          "group": "1_task@1"
+        },
+        {
+          "command": "taskBar.pinItem",
+          "when": "view == taskBar.tasks && viewItem == taskBar.task.unpinned",
+          "group": "1_task@2"
+        },
+        {
+          "command": "taskBar.unpinItem",
+          "when": "view == taskBar.tasks && viewItem == taskBar.task.pinned",
+          "group": "1_task@2"
+        },
+        {
+          "command": "taskBar.revealPinComment",
+          "when": "view == taskBar.tasks && viewItem == taskBar.task.commentPin",
+          "group": "1_task@2"
         }
       ]
     },
     "configuration": {
       "title": "Task Bar",
       "properties": {
+        "taskBar.view.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Show a Task Bar icon in the activity bar that opens the Tasks view in the side bar. The status bar doesn't change."
+        },
         "taskBar.scope": {
           "type": "string",
           "enum": [

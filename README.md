@@ -25,6 +25,9 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
   - [Opening the list](#opening-the-list)
   - [Scope](#scope)
   - [Sorting](#sorting)
+- [Tasks view](#tasks-view)
+  - [What the rows show](#what-the-rows-show)
+  - [View actions](#view-actions)
 - [Pinning](#pinning)
   - [Pin from the list](#pin-from-the-list)
   - [Pin with a comment](#pin-with-a-comment)
@@ -67,6 +70,7 @@ npm run package
 - Reads `.vscode/tasks.json` of every workspace folder, and the `tasks` section of the `.code-workspace` file. It reads these files itself and asks VS Code for its task providers (npm, gulp and others) only when you run a task, so large repositories stay quick.
 - Shows one main item in the status bar. A hover shows the task list above it. A click expands the same list, or opens it as a QuickPick, as you choose. The item can be hidden.
 - Groups the list by folder, with pinned tasks first. Sorting and a scope filter are settings.
+- Can also show the same tasks in a Tasks view in the side bar, with its own icon in the activity bar. It is off until you set `taskBar.view.enabled`.
 - Gives each pinned task a status bar button with its own text, icon and colors.
 - Reads comment tags above a task (`// @tasks.pin`, `// @tasks.icon`, `// @tasks.detail`), so you can pin a task and set its icon and detail without changing the task itself.
 - Shows a spinner on the row and the button while a task runs.
@@ -152,6 +156,36 @@ The start times for `recent` are kept in VS Code's workspace storage. A task tha
 ```
 
 Set `taskBar.list.sort` or `taskBar.pinned.sort` to `custom` in your user or workspace settings to use it.
+
+## Tasks view
+The Tasks view is a second place for your tasks: a Task Bar icon in the activity bar that opens a list at the full height of the side bar. It is off by default. Set `taskBar.view.enabled` to `true` to turn it on, and to `false` to turn it off again. Neither needs a reload. The status bar main item, the task buttons and the task list above the item are the same with the view on or off.
+
+You can drag the view to another place, like any VS Code view. Task Bar is off in Restricted Mode, so the view is too.
+
+### What the rows show
+The rows are the tasks of the task list, with the same groups, order, names, icons and details:
+
+- With two or more groups, a row named after each folder holds its tasks. The Workspace group comes last. With one group there are no folder rows.
+- Inside a group, pinned tasks come first. `taskBar.scope`, `taskBar.list.sort`, `taskBar.pinned.sort` and `taskBar.customOrder` apply, as they do in the list. Hidden tasks are left out.
+- The icon spins while the task runs, and a task with no icon gets a spinner then.
+- A row shows the color of its icon (`icon.color`). The QuickPick can't.
+- A row can't draw `$(icon)` syntax, so names and details show without it. A task with no icon of its own shows the first icon written in its name as the row icon, like the list does. That icon has no color.
+
+With no tasks the view shows one welcome text: "No tasks found. Add tasks to .vscode/tasks.json. If the Scope setting of Task Bar is set to current, only the tasks of the current folder show." It has a Configure Tasks link.
+
+### View actions
+| Action | How | What it does |
+|--------|-----|--------------|
+| Run | Click the row | Runs the task, the same way the list does |
+| Go to Task Definition | Row button | Opens the task file with the cursor on the start of the `"label"` property |
+| Pin | Row button | Pins the task |
+| Unpin | Row button | Unpins the task |
+| Open Pin Comment | Row button of a comment pin | Opens the task file at the `@tasks.pin` comment. It takes the place of the Unpin button |
+| Refresh Tasks | Button in the view's title bar | Reads every task file again, like `Task Bar: Refresh Tasks` |
+
+A right click on a row, or Shift+F10 on the focused row, opens a menu with the same actions as the row buttons: Go to Task Definition, and Pin, Unpin or Open Pin Comment. So the keyboard reaches them too.
+
+The row buttons and the row menu run the internal commands listed under Commands.
 
 ## Pinning
 A pinned task moves to the top of its group and gets its own status bar button. Pinned buttons stay in the status bar when `taskBar.scope` is `current`, even for a task of another folder.
@@ -450,6 +484,7 @@ A file-level `options.statusbar.hide` set to `true` hides every task of the file
 ## Settings
 | Setting | Values | Default | What it does |
 |---------|--------|---------|--------------|
+| `taskBar.view.enabled` | `true`, `false` | `false` | `true` adds a Task Bar icon to the activity bar that opens the Tasks view in the side bar. The status bar doesn't change. No reload needed |
 | `taskBar.scope` | `all`, `current` | `all` | `all` shows the tasks of every folder. `current` shows the current folder and the Workspace group. Pinned buttons stay either way |
 | `taskBar.list.openOnClick` | `statusBar`, `quickPick` | `statusBar` | What a click on the main item does. `statusBar` expands the list above the item, `quickPick` opens the QuickPick. A hover always shows the list |
 | `taskBar.list.sort` | `tasksJson`, `alphabetical`, `recent`, `custom` | `tasksJson` | Order of the unpinned tasks inside each group |
@@ -476,7 +511,7 @@ Task Bar refreshes by itself when a task file changes, when folders are added or
 
 Every command that picks or resolves a task waits for the first load of the task files, so a keybinding that fires as the window opens still finds its task. A picker row you choose is looked up again in the latest list before it acts. When the task is gone by then, a warning goes to the Output channel.
 
-The next four are internal. They run the row actions and hover links. They are hidden from the command palette, and they show in the Keyboard Shortcuts editor.
+The next five are internal. They run the row actions and hover links, and the row buttons and the row menu of the Tasks view use Go to Task Definition, Pin, Unpin and Open Pin Comment. They are hidden from the command palette, and they show in the Keyboard Shortcuts editor.
 
 | Command | Title | Argument |
 |---------|-------|----------|
@@ -484,6 +519,7 @@ The next four are internal. They run the row actions and hover links. They are h
 | `taskBar.goToDefinition` | Go to Task Definition | A task id or label |
 | `taskBar.pinItem` | Pin | A task id or label |
 | `taskBar.unpinItem` | Unpin | A task id or label. A comment pin opens its file instead |
+| `taskBar.revealPinComment` | Open Pin Comment | A task id or label. Opens the task file at the `@tasks.pin` comment |
 
 ### Keybindings
 `taskBar.runTask` takes one of three arguments:
@@ -578,7 +614,7 @@ Most of these come from what VS Code lets an extension do.
 
 - A click on a status bar item can only run a command. The `statusBar` click runs VS Code's own `workbench.action.showHover` to expand the hover list. VS Code 1.81 lacks that command, so there a click opens the QuickPick at the top of the window. Task Bar checks for the command at startup, so builds that have it, such as 1.148, get the list above the item.
 - A button background can only be `statusBarItem.errorBackground` or `statusBarItem.warningBackground`. Any other value is dropped, and a hex value can't be a background. A background replaces the text color of the button.
-- Icon colors show on buttons only. List rows and hover icons are plain.
+- Icon colors show on buttons and on Tasks view rows. QuickPick rows and hover icons are plain.
 - Row buttons in the list show on the hovered row and can't be reached with the keyboard. Use `Pin Task...` and `Unpin Task...`.
 - A hover opened with the mouse hides on any key press. To use the keyboard in `statusBar` mode, click the main item, or focus it and press Enter. The list then stays open and Tab reaches its links.
 - The list above the item shows at most 50 tasks, and fewer when its text would be too long for VS Code's hover. Its "Show all tasks" link opens the QuickPick with the rest.
@@ -588,3 +624,4 @@ Most of these come from what VS Code lets an extension do.
 - User-level tasks and tasks that VS Code detects by itself (npm, make, gulp) aren't listed. A task in `tasks.json` that customizes a detected task is listed.
 - Tasks in a `.code-workspace` file need a workspace saved to disk. An untitled workspace has no file to read.
 - Task Bar is off in Restricted Mode, because tasks can't run there.
+- VS Code 1.81 doesn't show or hide the Tasks view when you change `taskBar.view.enabled` on its own. Task Bar does it there once it has started, so the view follows the setting from a moment after the window opens.

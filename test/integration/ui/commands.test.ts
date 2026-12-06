@@ -5,7 +5,7 @@ import { emptyView, type TaskItem, type TaskView } from '../../../src/model';
 import { createCommandHandlers, resolveTaskArg, type CommandHandler } from '../../../src/ui/commands';
 import { TaskList } from '../../../src/ui/quickPick';
 import { ALPHA, BETA, group, item, pinnedItem, view } from './builders';
-import { FakeServices, type FakeServicesOptions } from './fakeServices';
+import { FakeServices, type EntryMethod, type FakeServicesOptions } from './fakeServices';
 import { closeQuickOpen, delay, stubShowQuickPick, type ShowQuickPickStub } from './helpers';
 
 const lint = pinnedItem('lint', { name: 'Lint' });
@@ -258,6 +258,57 @@ describe('ui commands', () => {
     });
   });
 
+  describe('revealPinComment', () => {
+    it('opens the pin comment of the task with the id', async () => {
+      await handler(handlersFor(), COMMANDS.revealPinComment)(watch.entry.id);
+      assert.deepEqual(fake.idsFor('revealPinComment'), [watch.entry.id]);
+    });
+
+    it('opens the pin comment of the task with the label', async () => {
+      await handler(handlersFor(), COMMANDS.revealPinComment)('watch');
+      assert.deepEqual(fake.idsFor('revealPinComment'), [watch.entry.id]);
+    });
+
+    it('never unpins or pins', async () => {
+      await handler(handlersFor(), COMMANDS.revealPinComment)(watch.entry.id);
+      assert.deepEqual(
+        fake.actionCalls.map((call) => call.method),
+        ['revealPinComment'],
+      );
+    });
+
+    it('does not warn when the task is found', async () => {
+      await handler(handlersFor(), COMMANDS.revealPinComment)(watch.entry.id);
+      assert.deepEqual(fake.log.warnings, []);
+    });
+
+    it('warns and does nothing for an unknown id', async () => {
+      await handler(handlersFor(), COMMANDS.revealPinComment)('file:///work/alpha|nope');
+      assert.equal(fake.actionCalls.length, 0);
+      assert.ok(fake.log.warnings.length > 0, 'expected a warning');
+    });
+
+    it('warns and does nothing without an argument', async () => {
+      await handler(handlersFor(), COMMANDS.revealPinComment)();
+      assert.equal(fake.actionCalls.length, 0);
+      assert.ok(fake.log.warnings.length > 0, 'expected a warning');
+    });
+
+    it('warns and does nothing for a non-string argument', async () => {
+      await handler(handlersFor(), COMMANDS.revealPinComment)({ id: watch.entry.id });
+      assert.equal(fake.actionCalls.length, 0);
+      assert.ok(fake.log.warnings.length > 0, 'expected a warning');
+    });
+
+    it('names the command in its warning', async () => {
+      await handler(handlersFor(), COMMANDS.revealPinComment)('file:///work/alpha|nope');
+      assert.ok(
+        fake.log.warnings.some((message) => message.includes(COMMANDS.revealPinComment)),
+        `warnings ${JSON.stringify(fake.log.warnings)}`,
+      );
+    });
+  });
+
   describe('pinTask', () => {
     it('offers only unpinned tasks, from every group', async () => {
       pickStub = stubShowQuickPick(() => undefined);
@@ -366,13 +417,14 @@ describe('ui commands', () => {
       return (stub.shown[0] ?? []).map((i) => i.label);
     }
 
-    const entryCommands: readonly [string, string, unknown, 'run' | 'pin' | 'unpin' | 'goToDefinition', string][] = [
+    const entryCommands: readonly [string, string, unknown, EntryMethod, string][] = [
       ['runTask', COMMANDS.runTask, 'test', 'run', test.entry.id],
       ['runTask', COMMANDS.runTask, build.entry.id, 'run', build.entry.id],
       ['runTask', COMMANDS.runTask, 1, 'run', serve.entry.id],
       ['pinItem', COMMANDS.pinItem, build.entry.id, 'pin', build.entry.id],
       ['unpinItem', COMMANDS.unpinItem, lint.entry.id, 'unpin', lint.entry.id],
       ['goToDefinition', COMMANDS.goToDefinition, test.entry.id, 'goToDefinition', test.entry.id],
+      ['revealPinComment', COMMANDS.revealPinComment, watch.entry.id, 'revealPinComment', watch.entry.id],
     ];
     for (const [name, command, arg, method, expectedId] of entryCommands) {
       it(`TB-07: ${name} for ${JSON.stringify(arg)} waits for ready, then acts on the loaded task once`, async () => {

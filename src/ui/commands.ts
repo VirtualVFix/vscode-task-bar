@@ -70,7 +70,7 @@ async function pickTask(view: TaskView, pinned: boolean, placeHolder: string): P
 /**
  * Handlers for every command id in `COMMANDS`, keyed by id.
  * `pinTask` and `unpinTask` are the keyboard path to pinning, since the list's row buttons are mouse only.
- * The `...Item` and `goToDefinition` handlers take a task id or label, because hover links pass one.
+ * The `...Item`, `revealPinComment` and `goToDefinition` handlers take a task id or label, because hover links pass one.
  */
 export function createCommandHandlers(deps: CommandDeps): Record<string, CommandHandler> {
   const { services, list } = deps;
@@ -150,6 +150,7 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
     },
     [COMMANDS.runTask]: withTask(COMMANDS.runTask, (entry) => services.run(entry), (arg) => resolveTaskArg(services, arg)),
     [COMMANDS.goToDefinition]: withTask(COMMANDS.goToDefinition, (entry) => services.goToDefinition(entry)),
+    [COMMANDS.revealPinComment]: withTask(COMMANDS.revealPinComment, (entry) => services.revealPinComment(entry)),
     [COMMANDS.pinItem]: withTask(COMMANDS.pinItem, (entry) => services.pin(entry)),
     [COMMANDS.unpinItem]: withTask(COMMANDS.unpinItem, (entry) => unpinOrReveal(services, entry)),
   };

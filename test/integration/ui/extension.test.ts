@@ -17,7 +17,7 @@ describe('ui extension', () => {
     assert.ok('view' in services && 'onDidChangeView' in services && 'findEntry' in services);
   });
 
-  it('registers all eight commands', async () => {
+  it('registers every command id, taskBar.revealPinComment included', async () => {
     await activated();
     const registered = new Set(await vscode.commands.getCommands(true));
     const missing = Object.values(COMMANDS).filter((id) => !registered.has(id));

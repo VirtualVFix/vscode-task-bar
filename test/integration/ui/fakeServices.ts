@@ -45,6 +45,8 @@ export class RecordingLogger implements Logger {
 export interface FakeServicesOptions {
   /** Keep `ready` pending until the test calls `resolveReady`. */
   deferReady?: boolean;
+  /** Make `ready` reject with this error, like a first load that failed. Wins over `deferReady`. */
+  rejectReady?: Error;
   /** Methods that record the call and then reject with `FAKE_FAILURE`. */
   failing?: readonly EntryMethod[];
 }
@@ -70,11 +72,27 @@ export class FakeServices implements TaskBarServices {
   constructor(initial: TaskView = emptyView(), options: FakeServicesOptions = {}) {
     this.current = initial;
     this.failing = options.failing ?? [];
-    this.ready = options.deferReady
-      ? new Promise<void>((resolve) => {
-          this.markReady = resolve;
-        })
-      : Promise.resolve();
+    this.ready = this.initialReady(options);
+  }
+
+  /** The `ready` promise `options` ask for: rejected, deferred or already resolved. */
+  private initialReady(options: FakeServicesOptions): Promise<void> {
+    if (options.rejectReady) {
+      return FakeServices.rejected(options.rejectReady);
+    }
+    if (options.deferReady) {
+      return new Promise<void>((resolve) => {
+        this.markReady = resolve;
+      });
+    }
+    return Promise.resolve();
+  }
+
+  /** A rejected `ready` that doesn't count as unhandled when nobody awaits it. */
+  private static rejected(error: Error): Promise<void> {
+    const failed = Promise.reject(error);
+    failed.catch(() => undefined);
+    return failed;
   }
 
   /** Resolves a deferred `ready`. Does nothing when `ready` was not deferred. */
