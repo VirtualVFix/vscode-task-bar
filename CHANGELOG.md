@@ -9,7 +9,7 @@ All notable changes to Task Bar are listed here, newest first.
 ## Links
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 
-## Unreleased
+## 0.4.0
 - A Tasks view in the side bar, with a Task Bar icon in the activity bar. It is off by default. Set `taskBar.view.enabled` to `true` to turn it on, with no reload. It shows the tasks of the list with the same groups, order, names, icons and details, spins the icon of a running task and shows icon colors. A task with an icon only in its name shows that icon in its row. A click runs the task, row buttons go to the definition and pin or unpin, the same actions are in the row's context menu, and a title button refreshes the tasks. With no tasks it shows a welcome text. The status bar stays the same with the view on or off.
 - A new internal command, `taskBar.revealPinComment` (Open Pin Comment), is the row button of a comment pin in the Tasks view. It opens the task file at the `@tasks.pin` comment.
 - README: a Tasks view section, and the setting and the command in their tables.
