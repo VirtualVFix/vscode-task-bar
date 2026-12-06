@@ -16,6 +16,12 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
 - [Theme color IDs](https://code.visualstudio.com/api/references/theme-color)
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 
+## More extensions
+| Extension | What it does |
+|-----------|--------------|
+| [Bookmark Hub](https://github.com/VirtualVFix/vscode-bookmark-hub) | Bookmarks in your files, with every project's bookmarks in one side bar |
+| [History Keeper](https://github.com/VirtualVFix/vscode-history-keeper) | Keeps a local version of each file on every save, with a History view to compare and restore |
+
 ## Contents
 - [Install](#install)
 - [What it does](#what-it-does)
@@ -46,7 +52,6 @@ Task Bar puts the tasks of every folder in your workspace into the VS Code statu
   - [Keybindings](#keybindings)
 - [Output channel](#output-channel)
 - [For AI agents](#for-ai-agents)
-- [More extensions](#more-extensions)
 - [Limits](#limits)
 
 ## Install
@@ -566,12 +571,6 @@ https://github.com/VirtualVFix/vscode-task-bar/blob/main/docs/agents-task-bar.md
 ```
 
 Agents that can't fetch web pages need the text itself: copy the guide's Scenarios, Rules, Icons and Checklist sections into the same file instead.
-
-## More extensions
-| Extension | What it does |
-|-----------|--------------|
-| [Bookmark Hub](https://github.com/VirtualVFix/vscode-bookmark-hub) | Bookmarks in your files, with every project's bookmarks in one side bar |
-| [History Keeper](https://github.com/VirtualVFix/vscode-history-keeper) | Keeps a local version of each file on every save, with a History view to compare and restore |
 
 ## Limits
 Most of these come from what VS Code lets an extension do.

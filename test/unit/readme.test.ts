@@ -1,13 +1,14 @@
 // Keeps README.md honest about what the code does: the Output channel table lists every message the
 // source logs, with its level and how often it repeats, and the Keybindings and Limits sections say
-// what the extension can't see or interrupt.
+// what the extension can't see or interrupt. Also keeps the family's top of the README: More extensions
+// right after Links, then a Contents list of every other section.
 import * as assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { parseTaskFile } from '../../src/core/parse';
 import type { ParseResult, ParseWarning, TaskFileSource } from '../../src/model';
-import { bannedWords, docCodeBlocks, emDashLines, otherProducts, proseBlocks, readDoc, repoRoot, sectionText, sentences } from './docText';
+import { bannedWords, docCodeBlocks, docHeadings, emDashLines, otherProducts, proseBlocks, readDoc, repoRoot, sectionText, sentences } from './docText';
 
 /** The README's text, read fresh for each caller. */
 function readme(): string {
@@ -310,7 +311,110 @@ function outputProse(): string[] {
   return proseBlocks(sectionText(readme(), 'Output channel')).filter((block) => !block.startsWith('|'));
 }
 
+/** The `##` headings of the README outside code blocks, in order. */
+function h2Texts(): string[] {
+  return docHeadings(readme())
+    .filter((h) => h.level === 2)
+    .map((h) => h.text);
+}
+
+/** The sections the Contents list leaves out: the ones above it and itself. */
+const NOT_IN_CONTENTS: readonly string[] = ['Links', 'More extensions', 'Contents'];
+
+/** An entry of the Contents list: its nesting, link text and anchor. */
+interface ContentsEntry {
+  depth: number;
+  text: string;
+  anchor: string;
+}
+
+/** The list items of `## Contents`. A line that isn't a `- [text](#anchor)` item fails the test. */
+function contentsEntries(): ContentsEntry[] {
+  return sectionText(readme(), 'Contents')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => {
+      const match = /^( *)- \[(.+)\]\(#([^)]+)\)$/.exec(line);
+      if (!match) {
+        throw new Error(`not a Contents item: ${line}`);
+      }
+      return { depth: (match[1] ?? '').length / 2, text: match[2] ?? '', anchor: match[3] ?? '' };
+    });
+}
+
+/** GitHub's anchor for a heading: lowercase, punctuation dropped (letters, digits, `_`, `-` and spaces stay), spaces to hyphens. */
+function githubSlug(heading: string): string {
+  return heading
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}_\- ]/gu, '')
+    .replace(/ /g, '-');
+}
+
+/** Every heading outside code blocks with its GitHub anchor: a repeated slug gets `-1`, `-2` and so on. */
+function headingsWithSlugs(): { level: number; text: string; slug: string }[] {
+  const seen = new Map<string, number>();
+  return docHeadings(readme()).map((h) => {
+    const base = githubSlug(h.text);
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return { level: h.level, text: h.text, slug: count === 0 ? base : `${base}-${count}` };
+  });
+}
+
 describe('README (README.md)', () => {
+  describe('outline', () => {
+    it('puts ## More extensions right after ## Links', () => {
+      const h2s = h2Texts();
+      assert.ok(h2s.includes('Links'), 'no ## Links');
+      assert.equal(h2s[h2s.indexOf('Links') + 1], 'More extensions');
+    });
+
+    it('puts ## Contents right after ## More extensions', () => {
+      const h2s = h2Texts();
+      assert.ok(h2s.includes('More extensions'), 'no ## More extensions');
+      assert.equal(h2s[h2s.indexOf('More extensions') + 1], 'Contents');
+    });
+
+    it('has ## More extensions once', () => {
+      assert.equal(h2Texts().filter((text) => text === 'More extensions').length, 1);
+    });
+  });
+
+  describe('Contents', () => {
+    it('leaves More extensions out of the Contents list', () => {
+      const linked = contentsEntries().filter((e) => e.text === 'More extensions' || e.anchor === 'more-extensions');
+      assert.deepEqual(linked, []);
+    });
+
+    it('leaves Links and Contents out of the Contents list', () => {
+      const linked = contentsEntries().filter((e) => ['Links', 'Contents'].includes(e.text) || ['links', 'contents'].includes(e.anchor));
+      assert.deepEqual(linked, []);
+    });
+
+    it('lists every ## and ### heading except Links, More extensions and Contents, in order, with ### nested two spaces', () => {
+      const expected = headingsWithSlugs()
+        .filter((h) => (h.level === 2 || h.level === 3) && !NOT_IN_CONTENTS.includes(h.text))
+        .map((h) => [h.level - 2, h.text]);
+      assert.deepEqual(
+        contentsEntries().map((e) => [e.depth, e.text]),
+        expected,
+      );
+    });
+
+    it("links each Contents entry to GitHub's slug of its heading", () => {
+      // Matched by text in document order, so a repeated heading takes its own `-1` anchor.
+      const slugsByText = new Map<string, string[]>();
+      for (const h of headingsWithSlugs()) {
+        slugsByText.set(h.text, [...(slugsByText.get(h.text) ?? []), h.slug]);
+      }
+      const wrong = contentsEntries().flatMap((entry) => {
+        const slug = slugsByText.get(entry.text)?.shift();
+        return entry.anchor === slug ? [] : [`${entry.text}: #${entry.anchor}, expected #${slug ?? '(no heading)'}`];
+      });
+      assert.deepEqual(wrong, []);
+    });
+  });
+
   describe('Output channel messages (TB-25)', () => {
     // Read at load time, so each template gets a test of its own.
     const templates = sourceTemplates();
