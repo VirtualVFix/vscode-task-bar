@@ -3,6 +3,7 @@ import type { Logger } from '../contracts';
 import { TaskDispatcher, type DispatchContext, type DispatchHost, type HostTaskInfo } from '../core/dispatch';
 import type { TaskEntry } from '../model';
 import { folderKeyOfScope } from './matching';
+import { platformOf } from './platform';
 
 /** What the runner needs to know about the loaded task files. */
 export type RunnerContext = DispatchContext;
@@ -26,14 +27,11 @@ function definitionOf(task: vscode.Task): Record<string, unknown> {
   const execution = task.execution;
   if (execution instanceof vscode.ShellExecution) {
     definition.command = plainText(execution.commandLine ?? execution.command ?? '');
-    if (execution.args.length > 0) {
-      definition.args = execution.args.map(plainText);
-    }
+    // An empty list is evidence too: the task runs no arguments, so it doesn't match an entry that asks for some.
+    definition.args = execution.args.map(plainText);
   } else if (execution instanceof vscode.ProcessExecution) {
     definition.command = execution.process;
-    if (execution.args.length > 0) {
-      definition.args = [...execution.args];
-    }
+    definition.args = [...execution.args];
   }
   return definition;
 }
@@ -88,6 +86,7 @@ export class TaskRunner {
 
   constructor(log: Logger, context: RunnerContext) {
     const host: DispatchHost<vscode.Task> = {
+      platform: platformOf(process.platform),
       fetchTasks: () => Promise.resolve(vscode.tasks.fetchTasks()),
       info: infoOf,
       execute: (task) => Promise.resolve(vscode.tasks.executeTask(task)),

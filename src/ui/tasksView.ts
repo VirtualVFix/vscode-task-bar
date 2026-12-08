@@ -3,12 +3,13 @@ import * as vscode from 'vscode';
 import { COMMANDS } from '../constants';
 import type { TaskBarServices } from '../contracts';
 import type { TaskView } from '../model';
-import { buildTreeNodes, findTreeNode, isGroupId, type GroupNode, type TaskNode, type TreeNode } from './treeNodes';
+import { buildTreeNodes, indexTreeNodes, isGroupId, type GroupNode, type TaskNode, type TreeNode, type TreeNodeIndex } from './treeNodes';
 
-/** The rows built for one view. The view object is the cache key: the services make a new one on every change. */
+/** The rows built for one view, with their id index. The view object is the cache key: the services make a new one on every change. */
 interface BuiltRows {
   readonly view: TaskView;
   readonly roots: readonly TreeNode[];
+  readonly index: TreeNodeIndex;
 }
 
 /** The tree data of the Tasks view. Elements are row ids: a group id or a task id. */
@@ -23,13 +24,14 @@ export class TasksTreeProvider implements vscode.TreeDataProvider<string>, vscod
     this.subscription = services.onDidChangeView(() => this.changes.fire(undefined));
   }
 
-  /** The rows of the services' latest view. */
-  private roots(): readonly TreeNode[] {
+  /** The rows of the services' latest view, built once per view. */
+  private rows(): BuiltRows {
     const view = this.services.view;
     if (this.built?.view !== view) {
-      this.built = { view, roots: buildTreeNodes(view) };
+      const roots = buildTreeNodes(view);
+      this.built = { view, roots, index: indexTreeNodes(roots) };
     }
-    return this.built.roots;
+    return this.built;
   }
 
   /** The root rows wait for the first load, so the welcome text doesn't flash while tasks are still loading. */
@@ -40,14 +42,14 @@ export class TasksTreeProvider implements vscode.TreeDataProvider<string>, vscod
       } catch {
         // A failed load is logged where it happened. The view shows what the services have.
       }
-      return this.roots().map((node) => node.id);
+      return this.rows().roots.map((node) => node.id);
     }
-    const node = findTreeNode(this.roots(), element);
+    const node = this.rows().index.find(element);
     return node?.kind === 'group' ? node.children.map((child) => child.id) : [];
   }
 
   getTreeItem(element: string): vscode.TreeItem {
-    const node = findTreeNode(this.roots(), element);
+    const node = this.rows().index.find(element);
     if (!node) {
       return staleItem(element);
     }
@@ -55,7 +57,7 @@ export class TasksTreeProvider implements vscode.TreeDataProvider<string>, vscod
   }
 
   getParent(element: string): string | undefined {
-    return this.roots().find((node): node is GroupNode => node.kind === 'group' && node.children.some((child) => child.id === element))?.id;
+    return this.rows().index.parentOf(element);
   }
 
   dispose(): void {

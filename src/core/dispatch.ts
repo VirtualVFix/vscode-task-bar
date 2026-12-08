@@ -1,6 +1,6 @@
 // Runs entries as host tasks: finds the host task of an entry, asks which one when several fit, and drops a lookup
 // whose folder changed while it waited. `src/integration/runner.ts` is the VS Code adapter over it.
-import type { TaskEntry } from '../model';
+import type { FolderInfo, TaskEntry, TaskFileSource } from '../model';
 
 /** What the dispatcher reads from one host task. */
 export interface HostTaskInfo {
@@ -9,7 +9,8 @@ export interface HostTaskInfo {
   readonly source: string;
   /**
    * The task's definition as plain JSON. The adapter adds the execution's `command` and `args`, which a tasks.json
-   * task's own definition doesn't carry, so duplicates that differ only in their command can be told apart.
+   * task's own definition doesn't carry, so duplicates that differ only in their command can be told apart. A task
+   * known to run with no arguments has `args: []`; a task with no command line has no `args` at all.
    */
   readonly definition: Readonly<Record<string, unknown>>;
   /** Folder key of the task's scope. Undefined for global and other scopes, which never match an entry. */
@@ -26,6 +27,8 @@ export interface DispatchLog {
 
 /** What the dispatcher needs from the host. The VS Code adapter wraps `vscode.tasks` and `vscode.window`. */
 export interface DispatchHost<T> {
+  /** The OS the host runs on. Its platform block replaces the `command` and `args` of a task, as it does when VS Code runs it. */
+  readonly platform: TaskFileSource['platform'];
   /** Every task of the window, from every provider. */
   fetchTasks(): PromiseLike<readonly T[]>;
   /** Reads one task. */
@@ -47,6 +50,8 @@ export interface DispatchContext {
   settle(): PromiseLike<void>;
   /** Display name of a folder key, for messages. */
   folderName(key: string): string;
+  /** Every folder of the window. Read once per fetch to name the folders of unmatched entries. */
+  folders(): readonly FolderInfo[];
 }
 
 /** The host tasks of one folder, by name. Built once per fetch. */
@@ -76,6 +81,19 @@ function sameValue(a: unknown, b: unknown): boolean {
 function entryType(entry: TaskEntry): string | undefined {
   const fromDefinition = entry.definition?.type;
   return entry.type ?? (typeof fromDefinition === 'string' ? fromDefinition : undefined);
+}
+
+/**
+ * The definition with the `command` and `args` the platform block gives, which VS Code runs on that OS. The block's
+ * `args` replace the base ones. A block that is not an object changes nothing.
+ */
+function effectiveDefinition(definition: Readonly<Record<string, unknown>>, platform: TaskFileSource['platform']): Readonly<Record<string, unknown>> {
+  const block = definition[platform];
+  if (typeof block !== 'object' || block === null || Array.isArray(block)) {
+    return definition;
+  }
+  const { command, args } = block as Record<string, unknown>;
+  return { ...definition, ...(command !== undefined && { command }), ...(args !== undefined && { args }) };
 }
 
 /** True when every field present in both definitions has the same value in each. */
@@ -218,7 +236,7 @@ export class TaskDispatcher<T> {
     if (byType.length === 0) {
       return this.host.pick(entry, pool);
     }
-    const definition = entry.definition;
+    const definition = entry.definition && effectiveDefinition(entry.definition, this.host.platform);
     const byFields = definition ? byType.filter((task) => sharedFieldsEqual(definition, infos.get(task)?.definition ?? {})) : byType;
     // A definition that agrees with none of the type matches doesn't name one of them: ask rather than guess.
     if (byFields.length === 0) {
@@ -279,9 +297,12 @@ export class TaskDispatcher<T> {
         unchanged.add(key);
       }
     }
+    // One folder list per fetch, read on the first warning: asking the context per entry would rescan it every time.
+    let names: Map<string, string> | undefined;
     for (const entry of entries) {
       if (unchanged.has(entry.folderKey) && !byFolder.get(entry.folderKey)?.has(entry.label)) {
-        this.host.log.warnOnce(`No VS Code task matches "${entry.label}" in ${this.context.folderName(entry.folderKey)}`);
+        names ??= new Map(this.context.folders().map((folder) => [folder.key, folder.name]));
+        this.host.log.warnOnce(`No VS Code task matches "${entry.label}" in ${names.get(entry.folderKey) ?? entry.folderKey}`);
       }
     }
     return byFolder;

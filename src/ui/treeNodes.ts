@@ -121,6 +121,42 @@ export function findTreeNode(roots: readonly TreeNode[], id: string): TreeNode |
   return undefined;
 }
 
+/** Row and parent lookups by id over one set of rows. */
+export interface TreeNodeIndex {
+  /** The row with `id`, or undefined when the view has none. */
+  find(id: string): TreeNode | undefined;
+  /** The id of the group row that holds the task row `id`. Undefined for group rows, root task rows and unknown ids. */
+  parentOf(id: string): string | undefined;
+}
+
+/**
+ * Indexes `roots` and their children by id in one pass, so a full render of the tree costs one lookup per row and not
+ * one scan. The first row with an id wins, as in `findTreeNode`.
+ */
+export function indexTreeNodes(roots: readonly TreeNode[]): TreeNodeIndex {
+  const nodes = new Map<string, TreeNode>();
+  const parents = new Map<string, string>();
+  const add = (node: TreeNode, parentId?: string): void => {
+    const id = node.id;
+    if (!nodes.has(id)) {
+      nodes.set(id, node);
+      if (parentId !== undefined) {
+        parents.set(id, parentId);
+      }
+    }
+  };
+  for (const node of roots) {
+    add(node);
+    if (node.kind === 'group') {
+      const groupId = node.id;
+      for (const child of node.children) {
+        add(child, groupId);
+      }
+    }
+  }
+  return { find: (id) => nodes.get(id), parentOf: (id) => parents.get(id) };
+}
+
 /** Every task row of `roots`, in view order. */
 export function taskNodes(roots: readonly TreeNode[]): TaskNode[] {
   return roots.flatMap((node) => (node.kind === 'group' ? [...node.children] : [node]));

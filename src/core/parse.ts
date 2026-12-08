@@ -23,7 +23,7 @@ export function parseTaskFile(text: string, source: TaskFileSource): ParseResult
 
 /**
  * Fills `entries` and `warnings` as it goes, so a late failure keeps what was read before it. Returns false when
- * entries may be missing: syntax errors, or a `tasks` value of the wrong type.
+ * entries may be missing: syntax errors, a `tasks` value of the wrong type, or a task member that is not an object.
  */
 function readFile(text: string, source: TaskFileSource, entries: TaskEntry[], warnings: ParseWarning[]): boolean {
   const lines = createLineIndex(text);
@@ -42,13 +42,14 @@ function readFile(text: string, source: TaskFileSource, entries: TaskEntry[], wa
 
   const tagScan = scanCommentTags(text, lines, tasksArray);
   warnings.push(...tagScan.warnings);
+  let membersAreTasks = true;
   if (tasksArray) {
     const fileLevel: unknown = holder ? getNodeValue(holder) : undefined;
-    readTasks(tasksArray, { source, lines, fileLevel }, tagScan.tags, entries, warnings);
+    membersAreTasks = readTasks(tasksArray, { source, lines, fileLevel }, tagScan.tags, entries, warnings);
   }
   // Parse errors, task problems and comment tag problems come from three passes, so put them back in file order.
   warnings.sort(byPosition);
-  return errors.length === 0 && holderIsValid && !(tasksProperty && !tasksArray);
+  return errors.length === 0 && holderIsValid && !(tasksProperty && !tasksArray) && membersAreTasks;
 }
 
 /** Orders warnings by line, then character. Warnings without a position go first. */
@@ -81,18 +82,23 @@ function findHolder(
   return { holder: undefined, valid: false };
 }
 
-/** Adds an entry for each valid task element, or a warning for each skipped one. */
+/**
+ * Adds an entry for each valid task element, or a warning for each skipped one. Returns false when an element is not
+ * an object: it may be a task an edit is halfway through, so the inventory can't be trusted to name every task.
+ */
 function readTasks(
   tasksArray: Node,
   context: FileContext,
   tags: ReadonlyMap<number, CommentTags>,
   entries: TaskEntry[],
   warnings: ParseWarning[],
-): void {
+): boolean {
   const seen = new Set<string>();
+  let allObjects = true;
   (tasksArray.children ?? []).forEach((element, index) => {
     const position = context.lines.positionAt(element.offset);
     if (element.type !== 'object') {
+      allObjects = false;
       warnings.push({ message: `Task ${index + 1} is not an object and was skipped.`, position });
       return;
     }
@@ -108,4 +114,5 @@ function readTasks(
     seen.add(label);
     entries.push(buildEntry(element, label, index, tags.get(index), context));
   });
+  return allObjects;
 }

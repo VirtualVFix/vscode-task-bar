@@ -232,6 +232,8 @@ export interface TaskGroup {
 export interface TaskView {
   /** Groups of the task list in folder order, hidden tasks and scope applied, empty groups dropped. */
   groups: TaskGroup[];
+  /** Every folder of the window in folder order, scope not applied. Names the folders of buttons that no group holds. */
+  folders: FolderInfo[];
   /** True with two or more groups. */
   showGroupHeaders: boolean;
   /** Task buttons in status bar order, `filePattern` and `statusBarLimit` applied. */
@@ -243,5 +245,5 @@ export interface TaskView {
 
 /** A view with no tasks, shown before the first load finishes. */
 export function emptyView(settings: Settings = DEFAULT_SETTINGS): TaskView {
-  return { groups: [], showGroupHeaders: false, buttons: [], warnings: [], settings };
+  return { groups: [], folders: [], showGroupHeaders: false, buttons: [], warnings: [], settings };
 }

@@ -25,6 +25,30 @@ export function buildView(input: ViewInput): TaskView {
   }
 }
 
+/** A pinned task the Unpin Task command offers, with the folder it belongs to. */
+export interface UnpinCandidate {
+  task: TaskItem;
+  folder: FolderInfo;
+}
+
+/**
+ * The pinned tasks Unpin Task offers: those of the list first, then the pinned status bar buttons of folders the
+ * scope leaves out of the list, in button order. Without the second part a visible button could not be unpinned.
+ */
+export function unpinCandidates(view: TaskView): UnpinCandidate[] {
+  const candidates: UnpinCandidate[] = view.groups.flatMap((group) => group.pinned.map((task) => ({ task, folder: group.folder })));
+  const offered = new Set(candidates.map((candidate) => candidate.task.entry.id));
+  const folders = new Map(view.folders.map((folder) => [folder.key, folder]));
+  for (const task of view.buttons) {
+    const folder = folders.get(task.entry.folderKey);
+    if (task.pinned && folder && !offered.has(task.entry.id)) {
+      offered.add(task.entry.id);
+      candidates.push({ task, folder });
+    }
+  }
+  return candidates;
+}
+
 /** Workspace-file tasks are always in scope; folder tasks follow the `scope` setting. */
 function isInScope(folder: FolderInfo, input: ViewInput): boolean {
   return input.settings.scope === 'all' || folder.kind === 'workspace' || folder.key === input.currentFolderKey;
@@ -73,6 +97,7 @@ function build(input: ViewInput): TaskView {
 
   return {
     groups,
+    folders: [...input.folders],
     showGroupHeaders: groups.length >= 2,
     buttons: applyLimit(candidates, settings.statusBarLimit),
     warnings,
