@@ -28,12 +28,21 @@ function definitionOf(task: vscode.Task): Record<string, unknown> {
   if (execution instanceof vscode.ShellExecution) {
     definition.command = plainText(execution.commandLine ?? execution.command ?? '');
     // An empty list is evidence too: the task runs no arguments, so it doesn't match an entry that asks for some.
-    definition.args = execution.args.map(plainText);
+    definition.args = argsOf(definition, execution.args.map(plainText));
   } else if (execution instanceof vscode.ProcessExecution) {
     definition.command = execution.process;
-    definition.args = [...execution.args];
+    definition.args = argsOf(definition, [...execution.args]);
   }
   return definition;
+}
+
+/**
+ * The arguments to compare. An empty list is evidence too: the task runs no arguments, so it doesn't match an entry
+ * that asks for some. But a provider task built from a command line has no separate arguments, and its definition
+ * keeps its own, so those stay when the definition has them.
+ */
+function argsOf(definition: Record<string, unknown>, fromExecution: unknown[]): unknown {
+  return fromExecution.length === 0 && 'args' in definition ? definition.args : fromExecution;
 }
 
 function infoOf(task: vscode.Task): HostTaskInfo {

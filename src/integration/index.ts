@@ -443,11 +443,16 @@ export function createServices(
    * The log stays open until then so a write that fails, or the budget line, still reaches the channel.
    */
   async function shutDown(): Promise<void> {
-    if (pendingWrites > 0 && (await settleWithin(historyQueue, shutdownBudgetMs)) === 'timedOut') {
-      log.warn(`Stopped waiting for history writes after ${shutdownBudgetMs} ms: ${pendingWrites} left unsaved`);
+    try {
+      if (pendingWrites > 0 && (await settleWithin(historyQueue, shutdownBudgetMs)) === 'timedOut') {
+        log.warn(`Stopped waiting for history writes after ${shutdownBudgetMs} ms: ${pendingWrites} left unsaved`);
+      }
+      log.dispose();
+    } catch {
+      // A log channel that throws must not keep `drained` from resolving, and nobody awaits this call.
+    } finally {
+      markDrained();
     }
-    log.dispose();
-    markDrained();
   }
 
   const services: TaskBarServices = {
@@ -482,7 +487,15 @@ export function createServices(
       await runner.run(current);
     },
     goToDefinition: (entry) => openEntry(entry, 'label'),
-    revealPinComment: (entry) => openEntry(entry, 'pinComment'),
+    async revealPinComment(entry) {
+      // The row may be older than a saved change: open the comment where it is now, or say it is gone.
+      const current = await currentEntry(entry);
+      if (!current) {
+        void vscode.window.showInformationMessage(`Can't open the pin comment of "${entry.label}": ${missingReason(entry)}.`);
+        return;
+      }
+      await openEntry(current, 'pinComment');
+    },
     async pin(entry) {
       await addPin(memento, entry.id);
       await loadNow();
@@ -515,6 +528,12 @@ export function createServices(
   };
   context.subscriptions.push(services);
   return services;
+}
+
+/** Disposes the services and returns the promise that ends once their accepted history writes are saved. */
+export function stopServices(services: TaskBarServices): Promise<void> {
+  services.dispose();
+  return services.drained;
 }
 
 /** Watches the folder of the workspace file, which may lie outside every workspace folder. */

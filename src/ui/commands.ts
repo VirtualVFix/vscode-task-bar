@@ -4,7 +4,7 @@ import type { TaskBarServices } from '../contracts';
 import { unpinCandidates } from '../core/view';
 import type { TaskEntry, TaskItem, TaskView } from '../model';
 import { rowIconPath, type TaskList } from './quickPick';
-import { allItems, displayName, groupLabel, pinAction } from './text';
+import { allItems, displayName, groupLabel } from './text';
 
 /** A command handler, as passed to `registerCommand`. */
 export type CommandHandler = (...args: unknown[]) => Promise<void>;
@@ -41,20 +41,6 @@ function describeArg(arg: unknown): string {
 /** The task row with this id in the latest view, or undefined when it is gone. Pins the scope hides count too. */
 function findItem(view: TaskView, id: string): TaskItem | undefined {
   return allItems(view).find((item) => item.entry.id === id) ?? unpinCandidates(view).find((candidate) => candidate.task.entry.id === id)?.task;
-}
-
-/**
- * True when a comment in the task file pins the task, so unpinning means editing the file. The services look again
- * when the unpin runs, in case a saved change is still loading.
- */
-function isCommentPin(view: TaskView, entry: TaskEntry): boolean {
-  const item = findItem(view, entry.id);
-  return item ? pinAction(item) === 'revealPinComment' : entry.pinComment !== undefined;
-}
-
-/** Unpins a task, or opens the comment that pins it when the pin lives in the task file. */
-async function unpinOrReveal(services: TaskBarServices, entry: TaskEntry): Promise<void> {
-  await (isCommentPin(services.view, entry) ? services.revealPinComment(entry) : services.unpin(entry));
 }
 
 /** Asks which unpinned task to pin. Resolves to undefined when the user cancels. */
@@ -179,14 +165,14 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
       const task = await pickToUnpin(view, 'Select a task to unpin');
       const latest = task && latestPicked(COMMANDS.unpinTask, task);
       if (latest) {
-        await unpinOrReveal(services, latest.entry);
+        await services.unpin(latest.entry);
       }
     },
     [COMMANDS.runTask]: withTask(COMMANDS.runTask, (entry) => services.run(entry), (arg) => resolveTaskArg(services, arg)),
     [COMMANDS.goToDefinition]: withTask(COMMANDS.goToDefinition, (entry) => services.goToDefinition(entry)),
     [COMMANDS.revealPinComment]: withTask(COMMANDS.revealPinComment, (entry) => services.revealPinComment(entry)),
     [COMMANDS.pinItem]: withTask(COMMANDS.pinItem, (entry) => services.pin(entry)),
-    [COMMANDS.unpinItem]: withTask(COMMANDS.unpinItem, (entry) => unpinOrReveal(services, entry)),
+    [COMMANDS.unpinItem]: withTask(COMMANDS.unpinItem, (entry) => services.unpin(entry)),
   };
 }
 

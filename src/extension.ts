@@ -1,7 +1,7 @@
 // Entry point: connects the services to the UI and the commands.
 import * as vscode from 'vscode';
 import type { TaskBarExtensionApi, TaskBarServices } from './contracts';
-import { createServices } from './integration';
+import { createServices, stopServices } from './integration';
 import { registerCommands } from './ui/commands';
 import { createUi } from './ui';
 
@@ -13,7 +13,8 @@ export function activate(context: vscode.ExtensionContext): TaskBarExtensionApi 
   const services = createServices(context);
   active = services;
   const ui = createUi(services, { tasksView: true });
-  // Disposed in this order, so the commands and the UI let go of the services before the services shut down.
+  // `deactivate` stops the services first. The subscriptions are disposed after that, in this order, and the services'
+  // second dispose does nothing.
   context.subscriptions.push(registerCommands(ui.handlers), ui, services);
   if (context.extensionMode === vscode.ExtensionMode.Test) {
     return { services, test: { workspaceState: context.workspaceState, ui } };
@@ -28,6 +29,5 @@ export function activate(context: vscode.ExtensionContext): TaskBarExtensionApi 
 export function deactivate(): Promise<void> | undefined {
   const services = active;
   active = undefined;
-  services?.dispose();
-  return services?.drained;
+  return services ? stopServices(services) : undefined;
 }
