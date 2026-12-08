@@ -422,12 +422,20 @@ describe('ui quick pick', () => {
       assert.equal(opened.quickPick, quickPick);
     });
 
-    it('reveals the pin comment instead of unpinning a comment pin', async () => {
+    // The row may be older than a saved change, so the services look up the pin source when the unpin runs and
+    // open the comment when there still is one. Opening it from the row would open a comment that may be gone.
+    it('TB-15: hands a comment pin to the services to unpin from its pin button, which open the comment if it is still there', async () => {
       const { list: opened, quickPick } = open();
       const row = rowFor(quickPick.items, watch.entry.id);
       await opened.triggerButton(row, buttonFor(row, 'revealPinComment'));
-      assert.deepEqual(fake.idsFor('revealPinComment'), [watch.entry.id]);
-      assert.equal(fake.idsFor('unpin').length, 0);
+      assert.deepEqual(fake.idsFor('unpin'), [watch.entry.id]);
+    });
+
+    it('TB-15: does not open the pin comment of a comment pin from the row its pin button is on', async () => {
+      const { list: opened, quickPick } = open();
+      const row = rowFor(quickPick.items, watch.entry.id);
+      await opened.triggerButton(row, buttonFor(row, 'revealPinComment'));
+      assert.equal(fake.idsFor('revealPinComment').length, 0);
     });
 
     describe('the Unpin button while the reload of a saved pin comment is still pending (real services)', function () {
@@ -495,6 +503,121 @@ describe('ui quick pick', () => {
 
       it('TB-15: the Unpin button pressed during a pending reload opens the new pin comment at its current place', async () => {
         const { file, comment } = await pressUnpinDuringPendingReload();
+        await waitFor(
+          () => {
+            const editor = vscode.window.activeTextEditor;
+            return editor !== undefined && editor.document.uri.fsPath === file.fsPath && editor.selection.active.isEqual(comment);
+          },
+          `the cursor should be on the pin comment at line ${comment.line + 1}`,
+          timeoutMs,
+        );
+      });
+    });
+
+    describe('the pin comment button while the reload of a deleted or moved pin comment is still pending (real services)', function () {
+      this.timeout(30000);
+      /** Section A's real parser and view builder, so the pin source comes out as in the extension. */
+      const realCore: CoreFunctions = { parseTaskFile, buildView };
+      const timeoutMs = 5000;
+      const alphaBuildId = (): string => taskId(keyOf(alpha()), 'build');
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      function storedPins(): string[] {
+        return harness.memento.get<string[]>(STATE_KEYS.pins) ?? [];
+      }
+
+      /** The `// @tasks.pin` line right above alpha `build`, and its indent. */
+      function buildPinCommentLine(lines: readonly string[]): { line: number; indent: string } {
+        const line = lines.findIndex((text) => text.includes('"label": "build"')) - 2;
+        assert.ok(line >= 0 && /^\s*\/\/\s*@tasks\.pin\b/.test(lines[line] ?? ''), 'alpha build should have a pin comment right above it');
+        return { line, indent: /^[ \t]*/.exec(lines[line] ?? '')?.[0] ?? '' };
+      }
+
+      /** Alpha's tasks.json without the pin comment of `build`. */
+      function deleteBuildPinComment(text: string): { text: string; comment: vscode.Position } {
+        const lines = text.split('\n');
+        const { line, indent } = buildPinCommentLine(lines);
+        lines.splice(line, 1);
+        return { text: lines.join('\n'), comment: new vscode.Position(line, indent.length) };
+      }
+
+      /** Alpha's tasks.json with a plain comment line above the pin comment of `build`, and where that comment is now. */
+      function moveBuildPinCommentDown(text: string): { text: string; comment: vscode.Position } {
+        const lines = text.split('\n');
+        const { line, indent } = buildPinCommentLine(lines);
+        lines.splice(line, 0, `${indent}// A note that moves the pin comment one line down.`);
+        return { text: lines.join('\n'), comment: new vscode.Position(line + 1, indent.length) };
+      }
+
+      /**
+       * Real services with `pins` stored as UI pins and the list open on them; alpha `build` is pinned by its comment,
+       * so its row has the pin comment button. `edit` is saved to alpha's tasks.json, then that button, built before the
+       * save, is pressed after the watcher fired but before the reload that reads the change publishes. Resolves with
+       * the file and where `edit` says the pin comment is.
+       */
+      async function pressPinCommentButtonDuringPendingReload(
+        pins: readonly string[],
+        edit: (text: string) => { text: string; comment: vscode.Position },
+      ): Promise<{ file: vscode.Uri; comment: vscode.Position }> {
+        await harness.memento.update(STATE_KEYS.pins, [...pins]);
+        const { services } = harness.start(harness.memento, realCore);
+        await services.ready;
+        const opened = new TaskList(services);
+        list = opened;
+        opened.show();
+        const quickPick = opened.quickPick;
+        assert.ok(quickPick, 'the list should be open');
+        const row = rowFor(quickPick.items, alphaBuildId());
+        const button = buttonFor(row, 'revealPinComment');
+
+        const file = tasksJsonUri(alpha());
+        const { text, comment } = edit(await readText(file.fsPath));
+        const reads = new ReadFileStub(harness.stubs);
+        reads.hold(file);
+        await harness.files.write(file.fsPath, text);
+        await waitFor(() => reads.readsOf(file) > 0, 'the change should start a held reload of alpha tasks.json', timeoutMs);
+        // Every watcher gets the same event; this margin lets the services under test start their own held read too.
+        await delay(300);
+        const pending = opened.triggerButton(row, button);
+        await delay(100);
+        reads.release(file);
+        await pending;
+        return { file, comment };
+      }
+
+      /** Fails when an editor shows `file`: nothing should have opened it. */
+      async function assertNotOpened(file: vscode.Uri): Promise<void> {
+        await delay(200);
+        const shown = vscode.window.visibleTextEditors.map((editor) => editor.document.uri.fsPath);
+        assert.ok(!shown.includes(file.fsPath), `nothing should open ${file.fsPath}: ${JSON.stringify(shown)}`);
+      }
+
+      it('TB-15: the pin comment button pressed during a pending reload removes the UI pin of a task whose pin comment was deleted', async () => {
+        await pressPinCommentButtonDuringPendingReload([alphaBuildId()], deleteBuildPinComment);
+        assert.ok(!storedPins().includes(alphaBuildId()), `stored pins: ${JSON.stringify(storedPins())}`);
+      });
+
+      it('TB-15: the pin comment button pressed during a pending reload does not open a deleted pin comment of a task with a UI pin', async () => {
+        const { file } = await pressPinCommentButtonDuringPendingReload([alphaBuildId()], deleteBuildPinComment);
+        await assertNotOpened(file);
+      });
+
+      it('TB-15: the pin comment button pressed during a pending reload opens nothing when the pin comment was deleted', async () => {
+        const { file } = await pressPinCommentButtonDuringPendingReload([], deleteBuildPinComment);
+        await assertNotOpened(file);
+      });
+
+      it('TB-15: the pin comment button pressed during a pending reload opens a moved pin comment at its current place', async () => {
+        const { file, comment } = await pressPinCommentButtonDuringPendingReload([], moveBuildPinCommentDown);
         await waitFor(
           () => {
             const editor = vscode.window.activeTextEditor;

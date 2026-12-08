@@ -3,13 +3,14 @@ import * as vscode from 'vscode';
 import { STATE_KEYS } from '../../../src/constants';
 import type { CoreFunctions, TaskBarServices } from '../../../src/contracts';
 import { parseTaskFile } from '../../../src/core/parse';
-import { createServices } from '../../../src/integration';
+import { createServices, stopServices } from '../../../src/integration';
 import { taskId } from '../../../src/model';
 import {
   alpha,
   beta,
   CHANGE_TIMEOUT_MS,
   fakeContext,
+  FakeLogChannel,
   Harness,
   keyOf,
   LOAD_TIMEOUT_MS,
@@ -643,6 +644,25 @@ class HeldHistoryMemento extends RecordingMemento {
   }
 }
 
+/** A log channel whose `warn` throws `failure` once `throwOnWarn` is set. */
+class WarnThrowingChannel extends FakeLogChannel {
+  throwOnWarn = false;
+
+  constructor(
+    name: string,
+    private readonly failure: Error,
+  ) {
+    super(name);
+  }
+
+  override warn(message: string, ...args: unknown[]): void {
+    super.warn(message, ...args);
+    if (this.throwOnWarn) {
+      throw this.failure;
+    }
+  }
+}
+
 /** The services' drain promise (TB-31). Fails the test when the services don't offer one. */
 function drainedOf(services: TaskBarServices): Promise<void> {
   const { drained } = services;
@@ -687,9 +707,10 @@ describe('services: history writes queued when the services are disposed', funct
 
   /**
    * Loads services on a memento that holds the first history write: the start of alpha `build`. Starts beta `deploy`,
-   * which queues behind it, then disposes the services. The held write is still open when this resolves.
+   * which queues behind it, then stops the services with `stop` (`dispose()` by default). The held write is still
+   * open when this resolves.
    */
-  async function disposeWithQueuedStart(): Promise<{
+  async function disposeWithQueuedStart(stop: (services: TaskBarServices) => void = (services) => services.dispose()): Promise<{
     memento: HeldHistoryMemento;
     services: TaskBarServices;
     build: StartWindow;
@@ -709,7 +730,7 @@ describe('services: history writes queued when the services are disposed', funct
     const deploySeen = await startSeen(beta(), 'deploy');
     // The services' listener ran before ours, so the start is queued; the margin is for safety.
     await sleep(100);
-    services.dispose();
+    stop(services);
     const disposedEvents = events;
     return {
       memento,
@@ -746,6 +767,22 @@ describe('services: history writes queued when the services are disposed', funct
     assertStampIn(stored[betaDeploy()], deploy, 'beta deploy');
   });
 
+  it('TB-31: the promise of stopServices waits for the held write and the start queued behind it', async () => {
+    const stopping: { promise?: Promise<void> } = {};
+    const { memento, build, deploy } = await disposeWithQueuedStart((services) => {
+      stopping.promise = stopServices(services);
+    });
+    const stopped = stopping.promise;
+    assert.ok(stopped, 'stopServices should return a promise');
+    const early = await Promise.race([stopped.then(() => 'stopped' as const), sleep(300).then(() => 'pending' as const)]);
+    assert.equal(early, 'pending', 'stopServices should wait while a history write is held');
+    memento.release();
+    await stopped;
+    const stored = storedHistory(memento);
+    assertStampIn(stored[alphaBuild()], build, 'alpha build');
+    assertStampIn(stored[betaDeploy()], deploy, 'beta deploy');
+  });
+
   it('TB-31: fires no view event and builds no view while the queued writes finish after dispose', async () => {
     const { memento, events } = await disposeWithQueuedStart();
     const builds = harness.core.viewInputs.length;
@@ -766,7 +803,7 @@ describe('services: history writes queued when the services are disposed', funct
      * Services with a `BUDGET_MS` budget on a memento whose history write for alpha `build` never ends (until teardown),
      * disposed while that write hangs. Resolves with the services and when they were disposed.
      */
-    async function disposeWithHangingWrite(): Promise<{ services: TaskBarServices; disposedAt: number }> {
+    async function disposeWithHangingWrite(beforeDispose: () => void = () => undefined): Promise<{ services: TaskBarServices; disposedAt: number }> {
       const memento = new HeldHistoryMemento();
       harness.stubs.onRestore(() => memento.release());
       const builds = harness.core.viewInputs.length;
@@ -778,10 +815,58 @@ describe('services: history writes queued when the services are disposed', funct
         await startSeen(alpha(), 'build');
         await waitFor(() => memento.held, RUN_TIMEOUT_MS, 'the history write of alpha build should hang');
       } finally {
+        beforeDispose();
         services.dispose();
       }
       return { services, disposedAt: Date.now() };
     }
+
+    /** Makes the output channels the services create throw `error` from `warn` once `arm()` is called. */
+    function stubWarnThrowingChannel(error: Error): { arm: () => void } {
+      const channels: WarnThrowingChannel[] = [];
+      harness.stubs.replace(vscode.window, 'createOutputChannel', (name: string, _options?: string | { log: true }) => {
+        const channel = new WarnThrowingChannel(name, error);
+        channels.push(channel);
+        return channel;
+      });
+      return {
+        arm: () => {
+          for (const channel of channels) {
+            channel.throwOnWarn = true;
+          }
+        },
+      };
+    }
+
+    it('TB-31: drained resolves within the shutdown budget when the log channel throws on the budget warning', async () => {
+      const channel = stubWarnThrowingChannel(new Error('channel warn failed'));
+      const { services, disposedAt } = await disposeWithHangingWrite(channel.arm);
+      const outcome = await Promise.race([
+        drainedOf(services).then(
+          () => 'drained' as const,
+          () => 'rejected' as const,
+        ),
+        sleep(BUDGET_MS + SLACK_MS).then(() => 'still waiting' as const),
+      ]);
+      assert.equal(outcome, 'drained', `drained should resolve within ${BUDGET_MS} ms plus ${SLACK_MS} ms of slack`);
+      assert.ok(Date.now() - disposedAt <= BUDGET_MS + SLACK_MS, `drained took ${Date.now() - disposedAt} ms`);
+    });
+
+    it('TB-31: a log channel that throws on the budget warning leaves no unhandled rejection', async () => {
+      const error = new Error('channel warn failed');
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', listener);
+      harness.stubs.onRestore(() => process.off('unhandledRejection', listener));
+      const channel = stubWarnThrowingChannel(error);
+      const { services } = await disposeWithHangingWrite(channel.arm);
+      await Promise.race([drainedOf(services), sleep(BUDGET_MS + SLACK_MS)]);
+      // Node reports an unhandled rejection after the microtasks of the turn it happened in.
+      await sleep(100);
+      assert.ok(!unhandled.includes(error), 'the channel failure should not end in an unhandled rejection');
+    });
 
     it('TB-31: drained resolves within the injected shutdown budget when a history write never ends', async () => {
       const { services, disposedAt } = await disposeWithHangingWrite();

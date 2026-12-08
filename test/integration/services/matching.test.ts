@@ -61,6 +61,32 @@ describe('services: running and matching tasks', () => {
     return { run: (e) => services.run(e), entry };
   }
 
+  /**
+   * Adds the task objects `added` at the start of alpha's tasks array and starts the services on the real parser, so
+   * the entry carries the definition the file gives it. Returns the loaded entry `label` of alpha.
+   */
+  async function loadedRealEntryWith(added: readonly string[], label: string): Promise<{ run: (entry: TaskEntry) => Promise<void>; entry: TaskEntry }> {
+    const file = tasksJsonUri(alpha()).fsPath;
+    const text = await readText(file);
+    const marker = '"tasks": [';
+    const at = text.indexOf(marker);
+    assert.ok(at >= 0, 'alpha tasks.json should have a "tasks": [ array');
+    const insertAt = at + marker.length;
+    await harness.files.write(file, `${text.slice(0, insertAt)}\n    ${added.join(',\n    ')},${text.slice(insertAt)}`);
+    const id = taskId(keyOf(alpha()), label);
+    const before = harness.core.viewInputs.length;
+    const { services } = harness.start(harness.memento, { parseTaskFile, buildView: harness.core.buildView });
+    await services.ready;
+    const input = await waitFor(
+      () => harness.core.viewInputs.slice(before).find((i) => i.entries.some((e) => e.id === id)),
+      CHANGE_TIMEOUT_MS,
+      `the services should load ${id}`,
+    );
+    const entry = input.entries.find((e) => e.id === id);
+    assert.ok(entry?.definition, `${id} should carry its definition`);
+    return { run: (e) => services.run(e), entry };
+  }
+
   beforeEach(() => {
     harness = new Harness();
     executed = [];
@@ -154,31 +180,8 @@ describe('services: running and matching tasks', () => {
       return new vscode.Task({ type: 'shell' }, alpha(), name, 'Workspace', new vscode.ShellExecution('echo', args), []);
     }
 
-    /**
-     * Adds the tasks to alpha's file and starts the services on the real parser, so the entry carries the arguments
-     * its definition has. Returns the loaded entry `label` of alpha.
-     */
-    async function loadedRealEntry(label: string): Promise<{ run: (entry: TaskEntry) => Promise<void>; entry: TaskEntry }> {
-      const file = tasksJsonUri(alpha()).fsPath;
-      const text = await readText(file);
-      const marker = '"tasks": [';
-      const at = text.indexOf(marker);
-      assert.ok(at >= 0, 'alpha tasks.json should have a "tasks": [ array');
-      const insertAt = at + marker.length;
-      await harness.files.write(file, `${text.slice(0, insertAt)}\n    ${ADDED.join(',\n    ')},${text.slice(insertAt)}`);
-      const id = taskId(keyOf(alpha()), label);
-      const before = harness.core.viewInputs.length;
-      const { services } = harness.start(harness.memento, { parseTaskFile, buildView: harness.core.buildView });
-      await services.ready;
-      const input = await waitFor(
-        () => harness.core.viewInputs.slice(before).find((i) => i.entries.some((e) => e.id === id)),
-        CHANGE_TIMEOUT_MS,
-        `the services should load ${id}`,
-      );
-      const entry = input.entries.find((e) => e.id === id);
-      assert.ok(entry?.definition, `${id} should carry its definition`);
-      return { run: (e) => services.run(e), entry };
-    }
+    /** The loaded entry `label` of alpha, with the tasks above added to its file and read by the real parser. */
+    const loadedRealEntry = (label: string): Promise<{ run: (entry: TaskEntry) => Promise<void>; entry: TaskEntry }> => loadedRealEntryWith(ADDED, label);
 
     it('TB-04 asks between two process tasks when one runs no arguments and the other conflicting ones', async () => {
       stubFetch(() => [nodeTask('tb04 node', []), nodeTask('tb04 node', ['a.js'])]);
@@ -253,6 +256,57 @@ describe('services: running and matching tasks', () => {
       const { run, entry } = await loadedRealEntry('tb04 echo');
       await run(entry);
       assert.deepEqual({ asked: picker.shown.length, ran: executed }, { asked: 0, ran: [match] });
+    });
+  });
+
+  // A provider may build its task from one command line and keep the arguments in the task's definition: the
+  // execution then has no `args`, the definition does. Those are the arguments the task runs with.
+  describe('TB-04 provider tasks built from a command line', () => {
+    /** A tasks.json entry of the provider's type, naming the provider task by its definition's `args`. */
+    const ADDED_PROVIDER = ['{ "label": "tb04 provided", "type": "tb04kind", "args": ["b"], "problemMatcher": [] }'];
+
+    /** A provider task of alpha whose execution is the command line `commandLine` and whose definition is `definition`. */
+    function commandLineTask(definition: vscode.TaskDefinition, commandLine: string): vscode.Task {
+      return new vscode.Task(definition, alpha(), 'tb04 provided', 'TB04 Provider', new vscode.ShellExecution(commandLine), []);
+    }
+
+    it('TB-04 runs the provider task whose definition args match the entry without asking', async () => {
+      const match = commandLineTask({ type: 'tb04kind', args: ['b'] }, 'tb04 b');
+      stubFetch(() => [commandLineTask({ type: 'tb04kind', args: ['a'] }, 'tb04 a'), match]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntryWith(ADDED_PROVIDER, 'tb04 provided');
+      await run(entry);
+      assert.deepEqual({ asked: picker.shown.length, ran: executed }, { asked: 0, ran: [match] });
+    });
+
+    it('TB-04 runs the provider task whose definition args match the entry, next to the same in reverse order', async () => {
+      const match = commandLineTask({ type: 'tb04kind', args: ['b'] }, 'tb04 b');
+      stubFetch(() => [match, commandLineTask({ type: 'tb04kind', args: ['a'] }, 'tb04 a')]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntryWith(ADDED_PROVIDER, 'tb04 provided');
+      await run(entry);
+      assert.deepEqual({ asked: picker.shown.length, ran: executed }, { asked: 0, ran: [match] });
+    });
+
+    it('TB-04 still counts a command-line task whose definition has no args key as running no arguments', async () => {
+      const match = commandLineTask({ type: 'tb04kind', args: ['b'] }, 'tb04 b');
+      stubFetch(() => [commandLineTask({ type: 'tb04kind' }, 'tb04'), match]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntryWith(ADDED_PROVIDER, 'tb04 provided');
+      await run(entry);
+      assert.deepEqual({ asked: picker.shown.length, ran: executed }, { asked: 0, ran: [match] });
+    });
+
+    it('TB-04 asks when no provider task has the args the entry names in its definition', async () => {
+      stubFetch(() => [commandLineTask({ type: 'tb04kind', args: ['a'] }, 'tb04 a'), commandLineTask({ type: 'tb04kind', args: ['c'] }, 'tb04 c')]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntryWith(ADDED_PROVIDER, 'tb04 provided');
+      await run(entry);
+      assert.deepEqual({ asked: picker.shown.length, ran: executed.length }, { asked: 1, ran: 0 });
     });
   });
 

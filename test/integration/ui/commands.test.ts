@@ -70,6 +70,7 @@ const REAL_CORE: CoreFunctions = { parseTaskFile, buildView };
 const REAL_TIMEOUT_MS = 5000;
 
 const alphaTestId = (): string => taskId(keyOf(alpha()), 'test');
+const alphaBuildId = (): string => taskId(keyOf(alpha()), 'build');
 const betaLintId = (): string => taskId(keyOf(beta()), 'lint');
 
 /** The ids pinned in workspace state. */
@@ -99,6 +100,30 @@ function withPinCommentAbove(text: string, label: string): { text: string; comme
   const indent = /^[ \t]*/.exec(lines[objectLine] ?? '')?.[0] ?? '';
   lines.splice(objectLine, 0, `${indent}// @tasks.pin`);
   return { text: lines.join('\n'), comment: new vscode.Position(objectLine, indent.length) };
+}
+
+/** The line of the `// @tasks.pin` comment right above the task object labeled `label`, and its indent. */
+function pinCommentLineAbove(lines: readonly string[], label: string): { line: number; indent: string } {
+  const labelLine = lines.findIndex((line) => line.includes(`"label": "${label}"`));
+  const line = labelLine - 2;
+  assert.ok(line >= 0 && /^\s*\/\/\s*@tasks\.pin\b/.test(lines[line] ?? ''), `the task labeled ${label} should have a pin comment right above it`);
+  return { line, indent: /^[ \t]*/.exec(lines[line] ?? '')?.[0] ?? '' };
+}
+
+/** `text` without the pin comment above the task labeled `label`, and where that comment was. */
+function withoutPinCommentAbove(text: string, label: string): { text: string; comment: vscode.Position } {
+  const lines = text.split('\n');
+  const { line, indent } = pinCommentLineAbove(lines, label);
+  lines.splice(line, 1);
+  return { text: lines.join('\n'), comment: new vscode.Position(line, indent.length) };
+}
+
+/** `text` with a plain comment line added above the pin comment of the task labeled `label`, and where the pin comment is now. */
+function withPinCommentMovedDown(text: string, label: string): { text: string; comment: vscode.Position } {
+  const lines = text.split('\n');
+  const { line, indent } = pinCommentLineAbove(lines, label);
+  lines.splice(line, 0, `${indent}// A note that moves the pin comment one line down.`);
+  return { text: lines.join('\n'), comment: new vscode.Position(line + 1, indent.length) };
 }
 
 /**
@@ -324,10 +349,16 @@ describe('ui commands', () => {
       assert.equal(fake.idsFor('revealPinComment').length, 0);
     });
 
-    it('reveals the pin comment of a comment pin instead of unpinning', async () => {
+    // The row may be older than a saved change, so the services look up the pin source when the unpin runs and
+    // open the comment when there still is one. Opening it from the row would open a comment that may be gone.
+    it('TB-15: hands a comment pin to the services to unpin, which open the comment if it is still there', async () => {
       await handler(handlersFor(), COMMANDS.unpinItem)(watch.entry.id);
-      assert.deepEqual(fake.idsFor('revealPinComment'), [watch.entry.id]);
-      assert.equal(fake.idsFor('unpin').length, 0);
+      assert.deepEqual(fake.idsFor('unpin'), [watch.entry.id]);
+    });
+
+    it('TB-15: does not open the pin comment of a comment pin from the row it was given', async () => {
+      await handler(handlersFor(), COMMANDS.unpinItem)(watch.entry.id);
+      assert.equal(fake.idsFor('revealPinComment').length, 0);
     });
 
     it('warns and does nothing for an unknown id', async () => {
@@ -470,11 +501,16 @@ describe('ui commands', () => {
       assert.deepEqual(fake.idsFor('unpin'), [serve.entry.id]);
     });
 
-    it('reveals the pin comment of a picked comment pin instead of unpinning', async () => {
+    it('TB-15: hands a picked comment pin to the services to unpin, which open the comment if it is still there', async () => {
       pickStub = stubShowQuickPick(labelHas('Watch'));
       await handler(handlersFor(), COMMANDS.unpinTask)();
-      assert.deepEqual(fake.idsFor('revealPinComment'), [watch.entry.id]);
-      assert.equal(fake.idsFor('unpin').length, 0);
+      assert.deepEqual(fake.idsFor('unpin'), [watch.entry.id]);
+    });
+
+    it('TB-15: does not open the pin comment of a picked comment pin from the picked row', async () => {
+      pickStub = stubShowQuickPick(labelHas('Watch'));
+      await handler(handlersFor(), COMMANDS.unpinTask)();
+      assert.equal(fake.idsFor('revealPinComment').length, 0);
     });
 
     it('unpins nothing when the pick is cancelled', async () => {
@@ -781,7 +817,9 @@ describe('ui commands', () => {
       });
     }
 
-    it('TB-15: reveals the new pin comment of a state-pinned task that gained one while the picker was open', async () => {
+    // Whether the pick ends in an unpin or in opening a pin comment is the services' call: they look at the task
+    // files when the unpin runs. These check that the picker hands them the task as the latest view has it.
+    it('TB-15: hands unpin the latest entry of a state-pinned task that gained a pin comment while the picker was open', async () => {
       const lintWithComment = pinnedItem('lint', {
         name: 'Lint',
         pinSource: 'comment',
@@ -790,10 +828,10 @@ describe('ui commands', () => {
       const handlers = handlersFor();
       pickStub = pickAfterChange('Lint', sampleWith(lint.entry.id, lintWithComment));
       await handler(handlers, COMMANDS.unpinTask)();
-      assert.deepEqual(fake.entriesFor('revealPinComment'), [lintWithComment.entry]);
+      assert.deepEqual(fake.entriesFor('unpin'), [lintWithComment.entry]);
     });
 
-    it('TB-15: keeps the stored pin of a state-pinned task that gained a pin comment while the picker was open', async () => {
+    it('TB-15: does not open a pin comment from the picked row of a task that gained one while the picker was open', async () => {
       const lintWithComment = pinnedItem('lint', {
         name: 'Lint',
         pinSource: 'comment',
@@ -802,10 +840,10 @@ describe('ui commands', () => {
       const handlers = handlersFor();
       pickStub = pickAfterChange('Lint', sampleWith(lint.entry.id, lintWithComment));
       await handler(handlers, COMMANDS.unpinTask)();
-      assert.equal(fake.idsFor('unpin').length, 0);
+      assert.equal(fake.idsFor('revealPinComment').length, 0);
     });
 
-    it('TB-15: reveals a pin comment at the place it moved to while the picker was open', async () => {
+    it('TB-15: hands unpin the latest entry of a comment pin that moved while the picker was open', async () => {
       const watchMoved = pinnedItem('watch', {
         name: 'Watch',
         pinSource: 'comment',
@@ -814,8 +852,8 @@ describe('ui commands', () => {
       const handlers = handlersFor();
       pickStub = pickAfterChange('Watch', sampleWith(watch.entry.id, watchMoved));
       await handler(handlers, COMMANDS.unpinTask)();
-      assert.deepEqual(fake.entriesFor('revealPinComment'), [watchMoved.entry]);
-      assert.equal(fake.idsFor('unpin').length, 0);
+      assert.deepEqual(fake.entriesFor('unpin'), [watchMoved.entry]);
+      assert.equal(fake.idsFor('revealPinComment').length, 0);
     });
 
     it('TB-15: reveals and unpins nothing, without throwing, when the picked task is gone from the latest view', async () => {
@@ -886,6 +924,89 @@ describe('ui commands', () => {
 
       it('TB-15: taskBar.unpinItem during a pending reload opens the new pin comment at its current place', async () => {
         const { file, comment } = await unpinDuringPendingReload(unpinItemOnTest);
+        await cursorAt(file, comment);
+      });
+    });
+
+    describe('while the reload of a deleted or moved pin comment is still pending (real services)', function () {
+      this.timeout(30000);
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      /**
+       * Real services with `pins` stored as UI pins and alpha `build` pinned by its comment. `edit` is saved to alpha's
+       * tasks.json; `unpin` runs after the watcher fired but before the reload that reads the change publishes its view.
+       * Resolves with the file and where `edit` says the pin comment is once `unpin` is done.
+       */
+      async function unpinBuildDuringPendingReload(
+        pins: readonly string[],
+        edit: (text: string, label: string) => { text: string; comment: vscode.Position },
+        unpin: (handlers: Record<string, CommandHandler>) => Promise<void>,
+      ): Promise<{ file: vscode.Uri; comment: vscode.Position }> {
+        const services = await startRealServices(harness, pins);
+        assert.equal(viewItemOf(services.view, alphaBuildId())?.pinSource, 'comment', 'alpha build should start pinned by its comment');
+        list = new TaskList(services);
+        const handlers = createCommandHandlers({ services, list });
+        const file = tasksJsonUri(alpha());
+        const { text, comment } = edit(await readText(file.fsPath), 'build');
+        const reload = await holdReloadAfterWrite(harness, file, text);
+        assert.equal(viewItemOf(services.view, alphaBuildId())?.pinSource, 'comment', 'the view without the change should still be the published one');
+        const pending = unpin(handlers);
+        await delay(100);
+        reload.release();
+        await pending;
+        return { file, comment };
+      }
+
+      const unpinTaskPickingBuild = (handlers: Record<string, CommandHandler>): Promise<void> => {
+        pickStub = stubShowQuickPick((items) => items.find((i) => i.label.includes('build')));
+        return handler(handlers, COMMANDS.unpinTask)();
+      };
+
+      const unpinItemOnBuild = (handlers: Record<string, CommandHandler>): Promise<void> => handler(handlers, COMMANDS.unpinItem)(alphaBuildId());
+
+      /** Fails when an editor shows `file`: nothing should have opened it. */
+      async function assertNotOpened(file: vscode.Uri): Promise<void> {
+        await delay(200);
+        const shown = vscode.window.visibleTextEditors.map((editor) => editor.document.uri.fsPath);
+        assert.ok(!shown.includes(file.fsPath), `nothing should open ${file.fsPath}: ${JSON.stringify(shown)}`);
+      }
+
+      it('TB-15: Unpin Task during a pending reload removes the UI pin of a task whose pin comment was deleted', async () => {
+        await unpinBuildDuringPendingReload([alphaBuildId()], withoutPinCommentAbove, unpinTaskPickingBuild);
+        assert.ok(!storedPins(harness.memento).includes(alphaBuildId()), `stored pins: ${JSON.stringify(storedPins(harness.memento))}`);
+      });
+
+      it('TB-15: Unpin Task during a pending reload does not open the deleted pin comment', async () => {
+        const { file } = await unpinBuildDuringPendingReload([alphaBuildId()], withoutPinCommentAbove, unpinTaskPickingBuild);
+        await assertNotOpened(file);
+      });
+
+      it('TB-15: taskBar.unpinItem during a pending reload removes the UI pin of a task whose pin comment was deleted', async () => {
+        await unpinBuildDuringPendingReload([alphaBuildId()], withoutPinCommentAbove, unpinItemOnBuild);
+        assert.ok(!storedPins(harness.memento).includes(alphaBuildId()), `stored pins: ${JSON.stringify(storedPins(harness.memento))}`);
+      });
+
+      it('TB-15: taskBar.unpinItem during a pending reload does not open the deleted pin comment', async () => {
+        const { file } = await unpinBuildDuringPendingReload([alphaBuildId()], withoutPinCommentAbove, unpinItemOnBuild);
+        await assertNotOpened(file);
+      });
+
+      it('TB-15: Unpin Task during a pending reload opens a moved pin comment at its current place', async () => {
+        const { file, comment } = await unpinBuildDuringPendingReload([], withPinCommentMovedDown, unpinTaskPickingBuild);
+        await cursorAt(file, comment);
+      });
+
+      it('TB-15: taskBar.unpinItem during a pending reload opens a moved pin comment at its current place', async () => {
+        const { file, comment } = await unpinBuildDuringPendingReload([], withPinCommentMovedDown, unpinItemOnBuild);
         await cursorAt(file, comment);
       });
     });

@@ -1388,6 +1388,18 @@ describe('release.yml', () => {
       assert.ok(TOKEN.test(github.text), `github-release runs without the token:\n${github.text}`);
     });
 
+    // check-tag compares the tag's commit with refs/remotes/origin/main. A shallow checkout of one SHA has no such ref.
+    it('BH-26: the release job checks out with fetch-depth 0 before check-tag runs', () => {
+      const releaseJob = job(release(), 'release');
+      const checkouts = releaseJob.steps.filter(isCheckout);
+      assert.equal(checkouts.length, 1, `release checkouts: ${checkouts.map((s) => s.index).join(', ')}`);
+      const [checkout] = checkouts;
+      assert.ok(checkout);
+      assert.equal(checkout.with.get('fetch-depth'), '0', `the release checkout fetches a shallow history:\n${checkout.text}`);
+      const check = firstIndex(releaseJob.steps, (s) => callsScript(s, 'check-tag'));
+      assert.ok(check > checkout.index, `check-tag (step ${check}) does not run after the checkout (step ${checkout.index})`);
+    });
+
     it('TB-16: the check-tag step gets no token', () => {
       const check = job(release(), 'release').steps.find((s) => callsScript(s, 'check-tag'));
       assert.ok(check, 'release has no check-tag step');

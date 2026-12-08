@@ -237,6 +237,87 @@ describe('services: fetchTasks cache', () => {
         reload.release();
       }
     });
+
+    // The tests above click while the reload is already reading. These click earlier: the watcher has fired and
+    // the services have marked the file, but the reload is only scheduled behind the debounce. Nothing is reading,
+    // so only the marked change itself tells the run to load the file first.
+    describe('TB-03: a click inside the debounce window', () => {
+      /** When the click came, measured against reads of alpha's tasks.json. */
+      interface DebounceClick {
+        /** Reads of alpha's tasks.json before the file was written. */
+        readonly readsBefore: number;
+        /** Reads of alpha's tasks.json when `run` was called. */
+        readonly readsAtClick: number;
+      }
+
+      /**
+       * Writes `edit(current text)` to alpha's tasks.json and calls `services.run(entry)` as soon as a watcher of our
+       * own sees the change, before the debounce lets the reload start. Resolves once the run is done.
+       */
+      async function clickInsideDebounceWindow(services: TaskBarServices, entry: TaskEntry, edit: (text: string) => string): Promise<DebounceClick> {
+        const uri = tasksJsonUri(alpha());
+        const original = await readText(uri.fsPath);
+        const edited = edit(original);
+        assert.notEqual(edited, original, 'the edit should change alpha tasks.json');
+        const reads = new ReadFileStub(harness.stubs);
+        const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(alpha(), '.vscode/tasks.json'));
+        const clicked: { run?: Promise<void>; readsAtClick?: number } = {};
+        const onEvent = (): void => {
+          if (clicked.run !== undefined) {
+            return;
+          }
+          // The services' watcher gets the same event in the same dispatch. A microtask runs after every listener of
+          // it, so the services have marked the file by then, and long before the debounce timer can fire.
+          clicked.run = Promise.resolve().then(() => {
+            clicked.readsAtClick = reads.readsOf(uri);
+            return services.run(entry);
+          });
+        };
+        const listeners = [watcher.onDidChange(onEvent), watcher.onDidCreate(onEvent)];
+        harness.stubs.onRestore(() => {
+          for (const disposable of [...listeners, watcher]) {
+            disposable.dispose();
+          }
+        });
+        const readsBefore = reads.readsOf(uri);
+        await harness.files.write(uri.fsPath, edited);
+        await waitFor(() => clicked.run !== undefined, CHANGE_TIMEOUT_MS, 'a watcher should see the change of alpha tasks.json');
+        await clicked.run;
+        return { readsBefore, readsAtClick: clicked.readsAtClick ?? -1 };
+      }
+
+      /** Fails unless the click came before the reload began to read the file. */
+      function assertInsideDebounceWindow(click: DebounceClick): void {
+        assert.equal(click.readsAtClick, click.readsBefore, 'the click should come before the reload reads alpha tasks.json');
+      }
+
+      it('TB-03: a task hidden in its task file is not run when the click comes before the reload starts', async () => {
+        stubFetch([fakeTask('build', 'Workspace', alpha())]);
+        const { services, entry } = await loaded();
+        const click = await clickInsideDebounceWindow(services, entry, hideBuild);
+        assertInsideDebounceWindow(click);
+        assert.deepEqual(executed, [], 'a task hidden in its task file before the click should not run');
+      });
+
+      it('TB-03: a task removed from its task file is not run when the click comes before the reload starts', async () => {
+        stubFetch([fakeTask('build', 'Workspace', alpha())]);
+        const { services, entry } = await loaded();
+        const click = await clickInsideDebounceWindow(services, entry, renameBuild);
+        assertInsideDebounceWindow(click);
+        assert.deepEqual(executed, [], 'a task gone from its task file before the click should not run');
+      });
+
+      it('TB-03: an edit runs the current definition when the click comes before the reload starts', async () => {
+        const shellBuild = fakeTask('build', 'Workspace', alpha());
+        const processBuild = new vscode.Task({ type: 'process' }, alpha(), 'build', 'Workspace', new vscode.ProcessExecution('node'), []);
+        stubFetch([shellBuild, processBuild]);
+        const { services, entry } = await loaded();
+        assert.equal(entry.type, 'shell', 'the clicked row should still have the old type');
+        const click = await clickInsideDebounceWindow(services, entry, makeBuildAProcess);
+        assertInsideDebounceWindow(click);
+        assert.deepEqual(executed, [processBuild], 'the run should use the task as the file defines it now');
+      });
+    });
   });
 
   it('shares one fetchTasks call between two runs on a cold cache', async () => {
