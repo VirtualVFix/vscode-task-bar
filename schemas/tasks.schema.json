@@ -56,7 +56,7 @@
         },
         "filePattern": {
           "type": "string",
-          "description": "Regular expression tested against the active editor's file path. The button shows only while it matches. Leave it out to always show the button."
+          "markdownDescription": "Regular expression tested against the active editor's file path. A task with no `filePattern` of its own inherits one from the file-level options or a platform block (windows, osx, linux). The pattern narrows a button the task gets as a pinned task or with `taskBar.statusBar.items: all`: the button shows only while the pattern matches. With no pattern anywhere, the button shows for every file."
         },
         "running": {
           "description": "Label, icon and colors used while the task runs.",

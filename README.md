@@ -116,7 +116,8 @@ Go to Definition and Open the pin comment read a task file that is open with uns
 ### Running tasks
 Run starts the VS Code task with the same name in the same folder. Task Bar asks VS Code for its tasks when you first run one, and again after a task file changes.
 
-- Several tasks with one name: Task Bar prefers the one from `tasks.json`. Then it keeps the tasks with the same `type` and the same values in the fields both sides have, such as `command` and `args`. If more than one is left, or the task's own definition agrees with none of the tasks of its `type`, a picker titled `Which task should run for "<label>"?` lists them by source, type and the command each one runs. Escape cancels and nothing runs. A single match runs without asking.
+- Several tasks with one name: Task Bar prefers the one from `tasks.json`. Then it keeps the tasks with the same `type` and the same values in the fields both sides have, such as `command` and `args`, read as the current OS runs them, so a `windows`, `osx` or `linux` block counts. If more than one is left, or the task's own definition agrees with none of the tasks of its `type`, a picker titled `Which task should run for "<label>"?` lists them by source, type and the command each one runs. Escape cancels and nothing runs. A single match runs without asking.
+- You click a task right after its file changed: Task Bar reads the file first, so an edited task runs as it is now, and a task that is hidden or gone doesn't run.
 - A task file changes while a run is starting: Task Bar looks the task up again once. If the task is gone from the file, hidden in it now, or the file changes again, the run is cancelled with a warning message and a line in the Output channel. Nothing from the old file runs. Run the task again.
 - No match, or a task that fails to start: a warning message shows and the same text goes to the Output channel.
 
@@ -226,7 +227,7 @@ This works in `tasks.json` and in the `tasks` section of a `.code-workspace` fil
 
 `@tasks.pin` is one of three comment tags. It can sit in a stack with `@tasks.icon` and `@tasks.detail`, and every placement rule and warning is described under Comment tags.
 
-A task pinned by a comment can't be unpinned from the UI. Its Unpin action opens the file at the comment, and you delete the comment yourself. When a task has both kinds of pin, the comment wins.
+A task pinned by a comment can't be unpinned from the UI. Its Unpin action opens the file at the comment, and you delete the comment yourself. When a task has both kinds of pin, the comment wins. If you delete the comment and the task also has a pin from the list, that pin pins the task again once the file is saved. Remove it with Unpin.
 
 ## Comment tags
 Comment tags are line comments above a task. They set a pin, an icon and a detail without touching the task object. They work in `tasks.json` and in the `tasks` section of a `.code-workspace` file, and VS Code itself ignores them.
@@ -390,13 +391,15 @@ The text color of a button is the first of these that is set:
 
 A color is `#RRGGBB` or a theme color ID such as `terminal.ansiGreen`.
 
-The background is `options.statusbar.running.backgroundColor` while running, else `options.statusbar.backgroundColor`. VS Code allows only `statusBarItem.errorBackground` and `statusBarItem.warningBackground`. A button with a background ignores its text color, because VS Code swaps in the matching foreground. Icon colors show on buttons only.
+The background is `options.statusbar.running.backgroundColor` while running, else `options.statusbar.backgroundColor`. VS Code allows only `statusBarItem.errorBackground` and `statusBarItem.warningBackground`. A button with a background ignores its text color, because VS Code swaps in the matching foreground.
+
+The `color` of an icon is optional: an icon with only an `id` is drawn in the default color. When it is set, the icon color shows on the status bar buttons and on the rows of the Tasks view.
 
 ### Buttons that follow the active file
-`options.statusbar.filePattern` is a regular expression tested against the full path of the file in the active editor. It isn't anchored. The button shows only while the path matches.
+`options.statusbar.filePattern` is a regular expression tested against the full path of the file in the active editor. It isn't anchored. The button shows only while the path matches. A task with no `filePattern` of its own takes the one from the file-level `options` or from a platform block, see File-level options and platform blocks. The pattern narrows a button the task gets as a pinned task or with `taskBar.statusBar.items: all`.
 
 - With no active file, or an untitled one, the button is hidden.
-- An invalid pattern hides the button and writes one warning to the output channel. The pattern is checked only for tasks that could get a button (pinned, or every task with `items: all`), so an unpinned task's bad pattern logs nothing.
+- An invalid pattern hides the button and writes one warning to the output channel. The pattern is checked only for tasks that could get a button. With `items: pinned`, the default, an unpinned task's bad pattern logs nothing. With `items: all`, every task that could get a button warns about an invalid pattern.
 - It affects buttons only. The task stays in the list.
 - Buttons hidden by it don't count toward `taskBar.statusBar.limit`.
 - In JSON, double each backslash. Windows paths use backslashes, so match both with `[\\\\/]`.
@@ -511,14 +514,14 @@ These four appear in the command palette under "Task Bar".
 
 | Command | Title | What it does |
 |---------|-------|--------------|
-| `taskBar.showTasks` | Show Tasks | Always opens the task list as a QuickPick |
+| `taskBar.showTasks` | Show Tasks | Always opens the task list as a QuickPick. Before the first load of the task files ends, it opens at once on a "Loading tasks..." row that does nothing, then fills in |
 | `taskBar.pinTask` | Pin Task... | Picks an unpinned task to pin. A message shows when there is nothing to pin |
-| `taskBar.unpinTask` | Unpin Task... | Picks a pinned task to unpin. A comment pin opens its file at the comment instead. A message shows when nothing is pinned |
+| `taskBar.unpinTask` | Unpin Task... | Picks a pinned task to unpin. It lists the pins in the current scope first, then the pinned buttons of other folders, which show their folder name. A comment pin opens its file at the comment instead. A message shows when nothing is pinned |
 | `taskBar.refresh` | Refresh Tasks | Reads every task file again and forgets which warnings it has logged, so they show once more |
 
 Task Bar refreshes by itself when a task file changes, when folders are added or removed, when a `taskBar` setting changes, when the active editor changes and when a task starts or ends. You rarely need Refresh Tasks.
 
-Every command that picks or resolves a task waits for the first load of the task files, so a keybinding that fires as the window opens still finds its task. A picker row you choose is looked up again in the latest list before it acts. When the task is gone by then, a warning goes to the Output channel.
+Every command that picks or resolves a task waits for the first load of the task files, so a keybinding that fires as the window opens still finds its task. Show Tasks is the exception: it opens at once. A picker row you choose is looked up again in the latest list before it acts. When the task is gone by then, a warning goes to the Output channel. Unpin does the same. When a file you just saved gave the task a comment pin, Unpin opens the file at the comment and keeps the pin from the list.
 
 The next five are internal. They run the row actions and hover links, and the row buttons and the row menu of the Tasks view use Go to Task Definition, Pin, Unpin and Open Pin Comment. They are hidden from the command palette, and they show in the Keyboard Shortcuts editor.
 
@@ -589,6 +592,7 @@ Task Bar writes to the Task Bar channel in the Output panel. Pick it from the li
 | `Could not build the task list: no input.` | Warning | Once | The same, with no input to build from |
 | `Could not build the task view` | Error | Every time | An unexpected failure while loading the task files |
 | `Could not save the task history` | Error | Every time | The start times for `recent` could not be saved |
+| `Stopped waiting for history writes after <ms> ms: <count> left unsaved` | Warning | Every time | VS Code is closing and the start times for `recent` were not all saved within 4 seconds. Task Bar stops waiting for the rest |
 | `Task list action failed` | Error | Every time | A click in the QuickPick failed |
 
 ## For AI agents
@@ -599,7 +603,7 @@ Task Bar writes to the Task Bar channel in the Output panel. Pick it from the li
 - Keep tasks working: when it renames a script, moves a file or changes a port, the agent updates the tasks that use them and keeps labels stable.
 - Hand a long process to you: the agent asks you to start a dev server or watcher from its Task Bar button or list entry, and doesn't run it in its own shell.
 
-The rest of the guide tells the agent how to write `tasks.json` for Task Bar: short labels, a one-line detail on every task, icons, pins only when you ask for them and how to remove one, the `@tasks.pin`, `@tasks.icon` and `@tasks.detail` comment tags, warning colors for risky tasks, and hidden helper tasks.
+The rest of the guide tells the agent how to write `tasks.json` for Task Bar: short labels, a one-line detail on every task, icons, pins only when you ask for them and how to remove one (a pin you made in the list stays until you unpin it), a process task, with no shell, for a task that runs on the active file, the `@tasks.pin`, `@tasks.icon` and `@tasks.detail` comment tags, warning colors for risky tasks, and hidden helper tasks.
 
 An agent reads it when your project points to it. Add this to your project's `AGENTS.md` or `CLAUDE.md`:
 

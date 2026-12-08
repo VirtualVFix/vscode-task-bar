@@ -9,6 +9,17 @@ All notable changes to Task Bar are listed here, newest first.
 ## Links
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 
+## Unreleased
+- A task that was hidden or edited a moment before your click is no longer run in its old form. Task Bar reads the changed file first: an edited task runs as it is now, and a hidden or removed one doesn't run.
+- When several tasks share a name, Task Bar compares the command and arguments this OS runs, so a `windows`, `osx` or `linux` block counts, and asks you when it can't tell which one to run.
+- A task entry in `tasks` that isn't an object no longer erases the `recent` start times of the tasks around it.
+- `Task Bar: Show Tasks` opens at once with a "Loading tasks..." row while the task files are still being read, and Enter on that row does nothing. Before, Enter could open VS Code's own Run Task picker.
+- Unpin keeps the pin from the list when a file you just saved gave the task a comment pin. It opens the file at the comment instead.
+- The `recent` order keeps a task you started just before closing the window.
+- `Task Bar: Unpin Task...` also lists the pinned buttons of other folders when `taskBar.scope` is `current`, with their folder name.
+- Agents guide: the active-file example is a `process` task, so a filename with `$`, quotes or `;` reaches the program as one literal argument. The guide says the color of an icon is optional and shows on the buttons and the Tasks view rows, and that a pin made in the UI still pins the task after the `@tasks.pin` line is deleted.
+- README and schema: a task with no `filePattern` of its own inherits the file-level or platform pattern, and the pattern narrows a button the task gets as a pinned task or with `items: all`. An unpinned task's invalid pattern warns with `items: all`. The Colors section says icon colors show on the Tasks view rows too.
+
 ## 0.4.0
 - A Tasks view in the side bar, with a Task Bar icon in the activity bar. It is off by default. Set `taskBar.view.enabled` to `true` to turn it on, with no reload. It shows the tasks of the list with the same groups, order, names, icons and details, spins the icon of a running task and shows icon colors. A task with an icon only in its name shows that icon in its row. A click runs the task, row buttons go to the definition and pin or unpin, the same actions are in the row's context menu, and a title button refreshes the tasks. With no tasks it shows a welcome text. The status bar stays the same with the view on or off.
 - A new internal command, `taskBar.revealPinComment` (Open Pin Comment), is the row button of a comment pin in the Tasks view. It opens the task file at the `@tasks.pin` comment.
