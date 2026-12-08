@@ -2,9 +2,9 @@
 // hidden tasks are the real ones.
 import * as assert from 'node:assert/strict';
 import { buildView } from '../../src/core/view';
-import { taskId, type TaskItem, type TaskView } from '../../src/model';
+import { taskId, type FolderInfo, type TaskItem, type TaskView } from '../../src/model';
 import { allItems, buttonAccessibilityLabel, groupItems } from '../../src/ui/text';
-import { buildTreeNodes, findTreeNode, taskNodes, type GroupNode, type TaskNode, type TreeNode } from '../../src/ui/treeNodes';
+import { buildTreeNodes, findTreeNode, indexTreeNodes, taskNodes, type GroupNode, type TaskNode, type TreeNode } from '../../src/ui/treeNodes';
 import { FOLDER_A, FOLDER_B, makeEntries, makeEntry, makeInput, WORKSPACE, type EntryExtra, type InputOverrides } from './helpers';
 
 const A = FOLDER_A.key;
@@ -534,6 +534,224 @@ describe('Tasks view rows (buildTreeNodes)', () => {
 
     it('gives no task rows for no roots', () => {
       assert.deepEqual(taskNodes([]), []);
+    });
+  });
+});
+
+// The Tasks view asks for every row and its parent by id. Each lookup must not scan the rows again.
+describe('TB-30 Tasks view row index (indexTreeNodes)', () => {
+  /** `count` labels `task 0`, `task 1`, ... */
+  function numbered(count: number, prefix = 'task'): string[] {
+    return Array.from({ length: count }, (_, i) => `${prefix} ${i}`);
+  }
+
+  /** One folder with `rows` tasks, so the rows sit at the root. */
+  function flatView(rows: number): TaskView {
+    return viewOf({ entries: makeEntries(A, numbered(rows)) });
+  }
+
+  /** `folders` folders with `perFolder` tasks each, so every folder gets a group row. */
+  function groupedView(folders: number, perFolder: number): TaskView {
+    const infos: FolderInfo[] = Array.from({ length: folders }, (_, i) => ({ key: `file:///ws/f${i}`, name: `folder ${i}`, kind: 'folder' }));
+    return viewOf({ folders: infos, entries: infos.flatMap((folder) => makeEntries(folder.key, numbered(perFolder))) });
+  }
+
+  /** Every row id the view shows, each group row followed by its task rows, in view order. */
+  function expectedRowIds(view: TaskView): string[] {
+    return buildTreeNodes(view).flatMap((node) => (node.kind === 'group' ? [node.id, ...ids(node.children)] : [node.id]));
+  }
+
+  /** How many identity reads a full enumeration made. */
+  interface Reads {
+    count: number;
+  }
+
+  /** Makes `property` of `target` a getter that counts each read. */
+  function countReads<T extends object>(target: T, property: keyof T & string, reads: Reads): T {
+    const value: unknown = target[property];
+    return Object.defineProperty(target, property, {
+      get: () => {
+        reads.count++;
+        return value;
+      },
+      enumerable: true,
+    });
+  }
+
+  /** A copy of a task row whose id, and the id of its entry, count their reads. */
+  function countedTask(node: TaskNode, reads: Reads): TaskNode {
+    const entry = countReads({ ...node.task.entry }, 'id', reads);
+    return countReads({ ...node, task: { ...node.task, entry } }, 'id', reads);
+  }
+
+  /** A copy of the rows whose ids, entry ids and group children count their reads. */
+  function countedRoots(roots: readonly TreeNode[], reads: Reads): TreeNode[] {
+    return roots.map((node): TreeNode => {
+      if (node.kind === 'task') {
+        return countedTask(node, reads);
+      }
+      const group: GroupNode = { ...node, children: node.children.map((child) => countedTask(child, reads)) };
+      return countReads(countReads(group, 'id', reads), 'children', reads);
+    });
+  }
+
+  /**
+   * Indexes the rows of `view` and looks up every row and its parent once, as the tree does on a full render.
+   * Returns the identity reads the index and its lookups made.
+   */
+  function fullEnumerationReads(view: TaskView): number {
+    const plain = buildTreeNodes(view);
+    const rowIds = expectedRowIds(view);
+    const reads: Reads = { count: 0 };
+    const index = indexTreeNodes(countedRoots(plain, reads));
+    for (const id of rowIds) {
+      assert.ok(index.find(id), `the index should find ${id}`);
+      index.parentOf(id);
+    }
+    return reads.count;
+  }
+
+  /** Fails unless doubling the rows less than triples the reads. */
+  function assertLinear(small: number, large: number): void {
+    const ratio = large / small;
+    assert.ok(ratio < 3, `identity reads went from ${small} to ${large} (x${ratio.toFixed(2)})`);
+  }
+
+  describe('lookup', () => {
+    it('TB-30 finds every task row of a flat view by its id', () => {
+      const roots = buildTreeNodes(flatView(5));
+      const index = indexTreeNodes(roots);
+      for (const node of roots) {
+        assert.equal(index.find(node.id), node, node.id);
+      }
+    });
+
+    it('TB-30 finds every group row of a grouped view by its id', () => {
+      const groups = groupsOf(buildTreeNodes(threeGroupView()));
+      const index = indexTreeNodes(groups);
+      for (const group of groups) {
+        assert.equal(index.find(group.id), group, group.id);
+      }
+    });
+
+    it('TB-30 finds every task row under a group by the task id', () => {
+      const groups = groupsOf(buildTreeNodes(threeGroupView()));
+      const index = indexTreeNodes(groups);
+      for (const child of groups.flatMap((group) => group.children)) {
+        assert.equal(index.find(child.id), child, child.id);
+      }
+    });
+
+    it('TB-30 finds a row whose label has unicode and a bar', () => {
+      const label = 'Сборка | 🚀 「ビルド」';
+      const roots = buildTreeNodes(viewOf({ folders: [FOLDER_A, FOLDER_B], entries: [makeEntry(A, label, 0), makeEntry(B, 'serve', 0)] }));
+      assert.equal(indexTreeNodes(roots).find(taskId(A, label))?.id, taskId(A, label));
+    });
+
+    it('TB-30 finds nothing for a row the view no longer has', () => {
+      const index = indexTreeNodes(buildTreeNodes(threeGroupView()));
+      assert.equal(index.find(taskId(A, 'gone')), undefined);
+    });
+
+    it('TB-30 finds nothing for the group row of a folder the view no longer shows', () => {
+      const before = groupsOf(buildTreeNodes(threeGroupView()));
+      const workspaceGroup = before.find((group) => group.folderKey === W);
+      assert.ok(workspaceGroup);
+      const after = viewOf({ folders: [FOLDER_A, FOLDER_B], entries: [makeEntry(A, 'build', 0), makeEntry(B, 'serve', 0)] });
+      assert.equal(indexTreeNodes(buildTreeNodes(after)).find(workspaceGroup.id), undefined);
+    });
+
+    it('TB-30 finds nothing for a hidden task', () => {
+      const view = viewOf({ entries: [makeEntry(A, 'build', 0), makeEntry(A, 'secret', 1, { hidden: true })] });
+      assert.equal(indexTreeNodes(buildTreeNodes(view)).find(taskId(A, 'secret')), undefined);
+    });
+
+    it('TB-30 finds nothing for the empty id', () => {
+      assert.equal(indexTreeNodes(buildTreeNodes(threeGroupView())).find(''), undefined);
+    });
+
+    it('TB-30 finds nothing in a view with no rows', () => {
+      const index = indexTreeNodes([]);
+      assert.deepEqual([index.find(taskId(A, 'build')), index.parentOf(taskId(A, 'build'))], [undefined, undefined]);
+    });
+  });
+
+  describe('parents', () => {
+    it('TB-30 gives each task row of a grouped view the id of its group row', () => {
+      const groups = groupsOf(buildTreeNodes(threeGroupView()));
+      const index = indexTreeNodes(groups);
+      for (const group of groups) {
+        assert.deepEqual(
+          group.children.map((child) => index.parentOf(child.id)),
+          group.children.map(() => group.id),
+        );
+      }
+    });
+
+    it('TB-30 gives a group row no parent', () => {
+      const groups = groupsOf(buildTreeNodes(threeGroupView()));
+      const index = indexTreeNodes(groups);
+      assert.deepEqual(
+        groups.map((group) => index.parentOf(group.id)),
+        groups.map(() => undefined),
+      );
+    });
+
+    it('TB-30 gives a task row at the root of a flat view no parent', () => {
+      const roots = buildTreeNodes(flatView(3));
+      const index = indexTreeNodes(roots);
+      assert.deepEqual(
+        roots.map((node) => index.parentOf(node.id)),
+        [undefined, undefined, undefined],
+      );
+    });
+
+    it('TB-30 gives a row the view no longer has no parent', () => {
+      const index = indexTreeNodes(buildTreeNodes(threeGroupView()));
+      assert.equal(index.parentOf(taskId(B, 'gone')), undefined);
+    });
+  });
+
+  describe('order', () => {
+    it('TB-30 keeps the row order of the task list when the tree is walked through the index', () => {
+      const view = threeGroupView();
+      const roots = buildTreeNodes(view);
+      const index = indexTreeNodes(roots);
+      // A group row stands for its folder key here, so the expected list comes from the view alone.
+      const walked = roots.flatMap((root) => {
+        const found = index.find(root.id);
+        return found?.kind === 'group' ? [found.folderKey, ...ids(found.children)] : [found?.id ?? '(missing)'];
+      });
+      const fromView = view.groups.flatMap((group) => [group.folder.key, ...groupItems(group).map((item) => item.entry.id)]);
+      assert.deepEqual(walked, fromView);
+    });
+
+    it('TB-30 keeps the row order of a flat view when the tree is walked through the index', () => {
+      const view = flatView(6);
+      const roots = buildTreeNodes(view);
+      const index = indexTreeNodes(roots);
+      assert.deepEqual(
+        roots.map((root) => index.find(root.id)?.id),
+        allItems(view).map((item) => item.entry.id),
+      );
+    });
+  });
+
+  describe('work per full render', () => {
+    it('TB-30 reads row ids about twice as often when a flat view doubles its rows', () => {
+      assertLinear(fullEnumerationReads(flatView(500)), fullEnumerationReads(flatView(1000)));
+    });
+
+    it('TB-30 reads row ids about twice as often when a grouped view doubles its folders', () => {
+      assertLinear(fullEnumerationReads(groupedView(40, 12)), fullEnumerationReads(groupedView(80, 12)));
+    });
+
+    it('TB-30 reads row ids about twice as often when a grouped view doubles the tasks of each folder', () => {
+      assertLinear(fullEnumerationReads(groupedView(4, 150)), fullEnumerationReads(groupedView(4, 300)));
+    });
+
+    it('TB-30 counts the same reads for the same view', () => {
+      assert.equal(fullEnumerationReads(groupedView(5, 20)), fullEnumerationReads(groupedView(5, 20)));
     });
   });
 });

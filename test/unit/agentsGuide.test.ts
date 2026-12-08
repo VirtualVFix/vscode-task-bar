@@ -4,9 +4,10 @@ import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { buildView } from '../../src/core/view';
-import type { ParseResult, TaskEntry } from '../../src/model';
-import { defined, entryByLabel, FOLDER_A, labels, makeInput, names, parse } from './helpers';
-import { bannedWords, emDashLines, otherProducts, sentences } from './docText';
+import type { ParseResult, TaskEntry, TaskView } from '../../src/model';
+import { buildTreeNodes, taskNodes, type TaskNode } from '../../src/ui/treeNodes';
+import { defined, entryByLabel, FOLDER_A, labels, lines, makeInput, names, parse, tasksJson } from './helpers';
+import { bannedWords, emDashLines, otherProducts, proseBlocks, sectionText, sentences } from './docText';
 
 const GUIDE_FILE = path.resolve(__dirname, '../../../docs/agents-task-bar.md');
 
@@ -359,6 +360,147 @@ describe('agents guide (docs/agents-task-bar.md)', () => {
     it('TB-22: resolves the runner setting for the task\'s folder', () => {
       const found = [...naming('npm.scriptRunner'), ...naming('npm.packageManager')].filter((s) => /\bfolder/i.test(s));
       assert.ok(found.length > 0, 'no sentence that names the npm setting says it is read for the task\'s folder');
+    });
+  });
+
+  describe('icon id and color (TB-33)', () => {
+    /** The view of one task `a` with `icon`, pinned from the UI so it has a button. */
+    function pinnedIconView(icon: unknown): TaskView {
+      const entry = entryByLabel(parse(tasksJson({ label: 'a', type: 'shell', command: 'make', icon })).entries, 'a');
+      return buildView(makeInput({ entries: [entry], statePins: new Set([entry.id]) }));
+    }
+
+    /** The only Tasks view row of `view`. */
+    function onlyRow(view: TaskView): TaskNode {
+      const rows = taskNodes(buildTreeNodes(view));
+      assert.equal(rows.length, 1, 'expected one Tasks view row');
+      const [row] = rows;
+      assert.ok(row);
+      return row;
+    }
+
+    it('TB-33: an icon property with an id and no color shows that icon, uncolored, on the button and the Tasks view row', () => {
+      const view = pinnedIconView({ id: 'tools' });
+      const [button] = view.buttons;
+      assert.ok(button, 'the pinned task has no button');
+      assert.deepEqual(defined(button.icon), { id: 'tools' });
+      assert.equal(button.color, undefined);
+      assert.deepEqual({ iconId: onlyRow(view).iconId, iconColor: onlyRow(view).iconColor }, { iconId: 'tools', iconColor: undefined });
+    });
+
+    it('TB-33: an icon property with a color and no id shows no icon', () => {
+      const view = pinnedIconView({ color: 'terminal.ansiGreen' });
+      assert.equal(view.buttons[0]?.icon, undefined);
+      assert.equal(onlyRow(view).iconId, undefined);
+    });
+
+    it('TB-33: an icon color shows on the button and on the Tasks view row', () => {
+      const view = pinnedIconView({ id: 'tools', color: 'terminal.ansiGreen' });
+      assert.equal(view.buttons[0]?.color, 'terminal.ansiGreen');
+      assert.equal(onlyRow(view).iconColor, 'terminal.ansiGreen');
+    });
+
+    it('TB-33: never says the icon property needs both id and color', () => {
+      const wrong = sentences(readGuide()).filter(
+        (s) => /\bboth\b/i.test(s) && /`id`/.test(s) && /`color`/.test(s) && /\b(needs?|requires?|must)\b/i.test(s),
+      );
+      assert.deepEqual(wrong, [], 'an icon with only an id is drawn, so the color is not required');
+    });
+
+    it('TB-33: says the icon property needs its id and the color is optional', () => {
+      const blocks = proseBlocks(sectionText(readGuide(), 'Rules')).filter((b) => /`id`/.test(b) && /`color`/.test(b));
+      assert.ok(blocks.length > 0, 'no rule names the `id` and `color` of the icon property');
+      assert.ok(
+        blocks.some((b) => /\boptional\b/i.test(b)),
+        `no rule that names \`id\` and \`color\` says the color is optional: ${JSON.stringify(blocks)}`,
+      );
+    });
+
+    it('TB-33: says an icon color shows on the buttons and on the Tasks view rows', () => {
+      const found = sentences(readGuide()).filter(
+        (s) => /\bcolou?rs?\b/i.test(s) && /\bicon\b/i.test(s) && /\bbuttons?\b/i.test(s) && /\bTasks view\b|\bside bar\b/i.test(s),
+      );
+      assert.ok(found.length > 0, 'no sentence says icon colors show on both the buttons and the Tasks view rows');
+    });
+  });
+
+  describe('a UI pin under a removed comment pin (TB-35)', () => {
+    /** A tasks.json whose first task has an icon, a pin and a detail tag, and a second comment-pinned task. */
+    function tasksFile(withPinTag: boolean): string {
+      return lines(
+        '{',
+        '  "version": "2.0.0",',
+        '  "tasks": [',
+        '    // @tasks.icon=beaker',
+        ...(withPinTag ? ['    // @tasks.pin'] : []),
+        '    // @tasks.detail=Run the unit tests once',
+        '    { "label": "test unit", "type": "shell", "command": "npm test" },',
+        '    // @tasks.pin=lint',
+        '    { "label": "lint", "type": "shell", "command": "npm run lint" }',
+        '  ]',
+        '}',
+      );
+    }
+
+    /** The view of `text` with `test unit` also pinned from the UI. */
+    function viewWithUiPin(text: string): TaskView {
+      const result = parse(text);
+      assert.deepEqual(result.warnings, []);
+      return buildView(makeInput({ entries: result.entries, statePins: new Set([entryByLabel(result.entries, 'test unit').id]) }));
+    }
+
+    /** The item of `label` in `view`. */
+    function itemOf(view: TaskView, label: string): { pinned: boolean; pinSource?: string; icon?: string; detail?: string } {
+      const item = view.groups.flatMap((g) => [...g.pinned, ...g.unpinned]).find((i) => i.entry.label === label);
+      assert.ok(item, `no item ${label}`);
+      return { pinned: item.pinned, pinSource: item.pinSource, icon: item.icon?.id, detail: item.detail };
+    }
+
+    it('TB-35: a task pinned both ways shows the comment pin', () => {
+      assert.deepEqual(itemOf(viewWithUiPin(tasksFile(true)), 'test unit'), {
+        pinned: true,
+        pinSource: 'comment',
+        icon: 'beaker',
+        detail: 'Run the unit tests once',
+      });
+    });
+
+    it('TB-35: after the @tasks.pin line is removed, the task is still pinned by the UI pin and keeps its other tags', () => {
+      assert.deepEqual(itemOf(viewWithUiPin(tasksFile(false)), 'test unit'), {
+        pinned: true,
+        pinSource: 'state',
+        icon: 'beaker',
+        detail: 'Run the unit tests once',
+      });
+    });
+
+    it('TB-35: removing one task\'s @tasks.pin line leaves the next task\'s comment pin', () => {
+      assert.deepEqual(names(viewWithUiPin(tasksFile(false)).buttons), ['test unit', 'lint']);
+    });
+
+    /** Prose blocks that say an older UI pin still pins the task once its @tasks.pin line is removed and saved. */
+    function uiPinComesBack(): string[] {
+      return proseBlocks(readGuide()).filter(
+        (b) =>
+          /@tasks\.pin/.test(b) &&
+          /\b(remov|delet)\w*/i.test(b) &&
+          /\bUI\b|Pin Task|\bfrom the list\b/.test(b) &&
+          /\bsav(e|es|ed|ing)\b|\breload/i.test(b) &&
+          /\b(still|again|stays?|remains?|back|keeps?)\b/i.test(b),
+      );
+    }
+
+    it('TB-35: says that once the file without the @tasks.pin line is saved, a pin the user made in the UI still pins the task', () => {
+      assert.ok(uiPinComesBack().length > 0, 'no rule or step says an older UI pin takes over when the saved file drops the @tasks.pin line');
+    });
+
+    it('TB-35: next to that, says the user removes the UI pin with Unpin', () => {
+      const blocks = uiPinComesBack();
+      assert.ok(blocks.length > 0, 'the guide does not say an older UI pin takes over');
+      assert.ok(
+        blocks.some((b) => /\bUnpin\b/.test(b)),
+        `none of these says the user removes it with Unpin (the row button or Task Bar: Unpin Task...): ${JSON.stringify(blocks)}`,
+      );
     });
   });
 

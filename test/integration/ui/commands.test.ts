@@ -1,12 +1,24 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
-import { COMMANDS } from '../../../src/constants';
-import { emptyView, type TaskItem, type TaskView } from '../../../src/model';
+import { COMMANDS, STATE_KEYS, VSCODE_RUN_TASK_COMMAND } from '../../../src/constants';
+import type { CoreFunctions, TaskBarServices } from '../../../src/contracts';
+import { parseTaskFile } from '../../../src/core/parse';
+import { buildView } from '../../../src/core/view';
+import { emptyView, taskId, type TaskItem, type TaskView } from '../../../src/model';
 import { createCommandHandlers, resolveTaskArg, type CommandHandler } from '../../../src/ui/commands';
-import { TaskList } from '../../../src/ui/quickPick';
+import { TaskList, type TaskPickItem } from '../../../src/ui/quickPick';
+import { alpha, beta, closeAllEditors, Harness, keyOf, ReadFileStub, readText, tasksJsonUri } from '../services/helpers';
 import { ALPHA, BETA, group, item, pinnedItem, view } from './builders';
 import { FakeServices, type EntryMethod, type FakeServicesOptions } from './fakeServices';
-import { closeQuickOpen, delay, stubShowQuickPick, type ShowQuickPickStub } from './helpers';
+import {
+  closeQuickOpen,
+  delay,
+  stubExecuteCommand,
+  stubShowQuickPick,
+  waitFor,
+  type ExecuteCommandStub,
+  type ShowQuickPickStub,
+} from './helpers';
 
 const lint = pinnedItem('lint', { name: 'Lint' });
 const watch = pinnedItem('watch', { name: 'Watch', pinSource: 'comment' });
@@ -47,6 +59,73 @@ function stubShowInformationMessage(): ShowInformationMessageStub {
 
 /** Long enough for a handler that doesn't wait for `ready` to finish its work. */
 const SETTLE_MS = 20;
+
+// Real services on the fixture workspace, for the cases a fake can't stage: a file reload still pending, and the
+// scope the real view builder applies.
+
+/** Section A's real parser and view builder, so pin sources and scope come out as in the extension. */
+const REAL_CORE: CoreFunctions = { parseTaskFile, buildView };
+
+/** How long a real-services test waits for a watcher, a reload or an editor. */
+const REAL_TIMEOUT_MS = 5000;
+
+const alphaTestId = (): string => taskId(keyOf(alpha()), 'test');
+const betaLintId = (): string => taskId(keyOf(beta()), 'lint');
+
+/** The ids pinned in workspace state. */
+function storedPins(memento: vscode.Memento): string[] {
+  return memento.get<string[]>(STATE_KEYS.pins) ?? [];
+}
+
+/** The row of task `id` in the view's groups, if it shows there. */
+function viewItemOf(taskView: TaskView, id: string): TaskItem | undefined {
+  return taskView.groups.flatMap((g) => [...g.pinned, ...g.unpinned]).find((i) => i.entry.id === id);
+}
+
+/** Real services on the harness memento with `pins` stored as UI pins, after their first load. */
+async function startRealServices(harness: Harness, pins: readonly string[]): Promise<TaskBarServices> {
+  await harness.memento.update(STATE_KEYS.pins, [...pins]);
+  const { services } = harness.start(harness.memento, REAL_CORE);
+  await services.ready;
+  return services;
+}
+
+/** `text` with a `// @tasks.pin` line right above the task object labeled `label`, and where that comment starts. */
+function withPinCommentAbove(text: string, label: string): { text: string; comment: vscode.Position } {
+  const lines = text.split('\n');
+  const labelLine = lines.findIndex((line) => line.includes(`"label": "${label}"`));
+  assert.ok(labelLine > 0, `the task file should have a task labeled ${label}`);
+  const objectLine = labelLine - 1;
+  const indent = /^[ \t]*/.exec(lines[objectLine] ?? '')?.[0] ?? '';
+  lines.splice(objectLine, 0, `${indent}// @tasks.pin`);
+  return { text: lines.join('\n'), comment: new vscode.Position(objectLine, indent.length) };
+}
+
+/**
+ * Holds reads of `file`, saves `text` to it and resolves once the reload the change starts is held at its read: the
+ * watcher has fired, but the new view isn't published.
+ */
+async function holdReloadAfterWrite(harness: Harness, file: vscode.Uri, text: string): Promise<{ release: () => void }> {
+  const reads = new ReadFileStub(harness.stubs);
+  reads.hold(file);
+  await harness.files.write(file.fsPath, text);
+  await waitFor(() => reads.readsOf(file) > 0, 'the change should start a held reload of the task file', REAL_TIMEOUT_MS);
+  // Every watcher gets the same event; this margin lets the services under test start their own held read too.
+  await delay(300);
+  return { release: () => reads.release(file) };
+}
+
+/** Waits until the active editor shows `file` with the cursor at `at`. */
+async function cursorAt(file: vscode.Uri, at: vscode.Position): Promise<void> {
+  await waitFor(
+    () => {
+      const editor = vscode.window.activeTextEditor;
+      return editor !== undefined && editor.document.uri.fsPath === file.fsPath && editor.selection.active.isEqual(at);
+    },
+    `the cursor should be on the pin comment at line ${at.line + 1}, column ${at.character + 1}`,
+    REAL_TIMEOUT_MS,
+  );
+}
 
 describe('ui commands', () => {
   let fake = new FakeServices();
@@ -403,6 +482,75 @@ describe('ui commands', () => {
       await handler(handlersFor(), COMMANDS.unpinTask)();
       assert.equal(fake.actionCalls.length, 0);
     });
+
+    describe('with scope current and a UI pin in another folder (real services)', function () {
+      this.timeout(30000);
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        // No active editor: the first folder, alpha, is the current one.
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      /** Real services with scope current, alpha `test` and beta `lint` pinned from the UI, and their command handlers. */
+      async function startScoped(): Promise<{ services: TaskBarServices; handlers: Record<string, CommandHandler> }> {
+        await harness.settings.set('scope', 'current', vscode.ConfigurationTarget.Workspace);
+        const services = await startRealServices(harness, [alphaTestId(), betaLintId()]);
+        await waitFor(
+          () => {
+            const current = services.view;
+            return (
+              current.settings.scope === 'current' &&
+              current.buttons.some((b) => b.entry.id === betaLintId()) &&
+              viewItemOf(current, betaLintId()) === undefined &&
+              viewItemOf(current, alphaTestId())?.pinSource === 'state'
+            );
+          },
+          'beta lint should be a pinned button outside the current scope, alpha test a pinned row',
+          REAL_TIMEOUT_MS,
+        );
+        list = new TaskList(services);
+        return { services, handlers: createCommandHandlers({ services, list }) };
+      }
+
+      const isBetaLintRow = (row: vscode.QuickPickItem): boolean => row.label.includes('lint');
+
+      it('TB-32: Unpin Task offers the pinned button of another folder, described with its folder name', async () => {
+        const { handlers } = await startScoped();
+        pickStub = stubShowQuickPick(() => undefined);
+        await handler(handlers, COMMANDS.unpinTask)();
+        const offered = pickStub.shown[0] ?? [];
+        const lintRow = offered.find(isBetaLintRow);
+        assert.ok(lintRow, `beta lint should be offered: ${offered.map((i) => i.label).join(', ')}`);
+        assert.ok((lintRow.description ?? '').includes('beta'), `its description should name its folder: ${String(lintRow.description)}`);
+      });
+
+      it("TB-32: unpinning the other folder's pin from Unpin Task removes only that stored pin", async () => {
+        const { handlers } = await startScoped();
+        pickStub = stubShowQuickPick((items) => items.find(isBetaLintRow));
+        await handler(handlers, COMMANDS.unpinTask)();
+        assert.deepEqual(storedPins(harness.memento), [alphaTestId()]);
+      });
+
+      it("TB-32: after Unpin Task on the other folder's pin its button is gone and the current folder keeps its pin", async () => {
+        const { services, handlers } = await startScoped();
+        pickStub = stubShowQuickPick((items) => items.find(isBetaLintRow));
+        await handler(handlers, COMMANDS.unpinTask)();
+        await waitFor(
+          () => !services.view.buttons.some((b) => b.entry.id === betaLintId()),
+          'the button of beta lint should go',
+          REAL_TIMEOUT_MS,
+        );
+        const alphaTest = viewItemOf(services.view, alphaTestId());
+        assert.equal(alphaTest?.pinned, true, 'alpha test should stay pinned');
+        assert.equal(alphaTest?.pinSource, 'state');
+      });
+    });
   });
 
   describe('before the first load ends', () => {
@@ -509,6 +657,109 @@ describe('ui commands', () => {
         assert.equal(pickStub.shown.length, 0, 'no picker for an empty workspace');
       });
     }
+
+    describe('showTasks', () => {
+      let commandStub: ExecuteCommandStub | undefined;
+
+      afterEach(() => {
+        commandStub?.restore();
+        commandStub = undefined;
+      });
+
+      /** Runs Show Tasks on services that are not ready yet and resolves with the list once it is open. */
+      async function showBeforeReady(): Promise<{ opened: TaskList; quickPick: vscode.QuickPick<TaskPickItem>; pending: Promise<void> }> {
+        const pending = handler(handlersBeforeReady(), COMMANDS.showTasks)();
+        await waitFor(() => list?.quickPick !== undefined, 'Show Tasks should open the list before ready');
+        const opened = list;
+        const quickPick = opened?.quickPick;
+        assert.ok(opened && quickPick, 'the list should be open');
+        return { opened, quickPick, pending };
+      }
+
+      const isLoadingRow = (row: TaskPickItem): boolean => /loading tasks/i.test(row.label);
+
+      /** Waits a short while for the QuickPick to put its cursor on a row. A list with no active row is fine too. */
+      async function settleCursor(quickPick: vscode.QuickPick<TaskPickItem>): Promise<void> {
+        const end = Date.now() + 500;
+        while (quickPick.activeItems.length === 0 && Date.now() < end) {
+          await delay(20);
+        }
+      }
+
+      it('TB-07: Show Tasks before ready opens the list at once with a "Loading tasks" row', async () => {
+        const { quickPick } = await showBeforeReady();
+        assert.ok(quickPick.items.some(isLoadingRow), `rows: ${quickPick.items.map((i) => i.label).join(', ')}`);
+      });
+
+      it('TB-07: Show Tasks before ready offers no Run Task... row', async () => {
+        const { quickPick } = await showBeforeReady();
+        assert.deepEqual(
+          quickPick.items.filter((i) => i.type === 'runTask').map((i) => i.label),
+          [],
+          'the fallback to VS Code Run Task should wait for the tasks to load',
+        );
+      });
+
+      it('TB-07: accepting the "Loading tasks" row runs nothing and opens nothing', async () => {
+        commandStub = stubExecuteCommand([VSCODE_RUN_TASK_COMMAND]);
+        const { opened, quickPick } = await showBeforeReady();
+        const loading = quickPick.items.find(isLoadingRow);
+        assert.ok(loading, 'the list should have a "Loading tasks" row');
+        await opened.accept(loading);
+        await delay(SETTLE_MS);
+        assert.deepEqual(fake.actionCalls, [], 'no task action');
+        assert.ok(!commandStub.executed.includes(VSCODE_RUN_TASK_COMMAND), commandStub.executed.join(', '));
+      });
+
+      it("TB-07: Enter in Show Tasks before ready never opens VS Code's Run Task in a workspace that has tasks", async () => {
+        commandStub = stubExecuteCommand([VSCODE_RUN_TASK_COMMAND]);
+        const { quickPick, pending } = await showBeforeReady();
+        await settleCursor(quickPick);
+        await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+        await delay(100);
+        fake.finishLoad(sample);
+        await pending;
+        await delay(100);
+        assert.ok(!commandStub.executed.includes(VSCODE_RUN_TASK_COMMAND), `executed: ${commandStub.executed.join(', ')}`);
+        assert.deepEqual(fake.idsFor('run'), [], 'an early Enter should not run a task either');
+      });
+
+      it('TB-07: Show Tasks opened before ready replaces the "Loading tasks" row with the loaded rows', async () => {
+        const { opened, quickPick, pending } = await showBeforeReady();
+        assert.ok(quickPick.items.some(isLoadingRow), 'the list should show "Loading tasks" first');
+        fake.finishLoad(sample);
+        await pending;
+        // The rows of the list that is open now, whether the same QuickPick or a new one.
+        const rows = (): readonly TaskPickItem[] => opened.quickPick?.items ?? [];
+        const expected = sample.groups.flatMap((g) => [...g.pinned, ...g.unpinned]).map((i) => i.entry.id);
+        await waitFor(
+          () => rows().filter((i) => i.type === 'task').length === expected.length,
+          'the open list should fill in with the loaded tasks',
+        );
+        assert.deepEqual(
+          rows().flatMap((i) => (i.type === 'task' ? [i.task.entry.id] : [])),
+          expected,
+        );
+        assert.ok(!rows().some(isLoadingRow), 'the "Loading tasks" row should be gone');
+        assert.ok(rows().some((i) => i.type === 'runTask'), 'the Run Task... row should be back');
+      });
+
+      it("TB-07: the Run Task... row opens VS Code's Run Task once ready in a workspace with no tasks", async () => {
+        commandStub = stubExecuteCommand([VSCODE_RUN_TASK_COMMAND]);
+        const { opened, pending } = await showBeforeReady();
+        fake.finishLoad(emptyView());
+        await pending;
+        const rows = (): readonly TaskPickItem[] => opened.quickPick?.items ?? [];
+        await waitFor(
+          () => rows().some((i) => i.type === 'runTask') && !rows().some(isLoadingRow),
+          'an empty workspace should get the Run Task... row in the open list once ready',
+        );
+        const runTaskRow = rows().find((i) => i.type === 'runTask');
+        assert.ok(runTaskRow);
+        await opened.accept(runTaskRow);
+        assert.ok(commandStub.executed.includes(VSCODE_RUN_TASK_COMMAND), commandStub.executed.join(', '));
+      });
+    });
   });
 
   describe('a pick in the unpin picker after the view changed', () => {
@@ -573,6 +824,70 @@ describe('ui commands', () => {
       await assert.doesNotReject(handler(handlers, COMMANDS.unpinTask)());
       assert.deepEqual(fake.actionCalls, []);
       assert.ok(fake.log.warnings.length > 0, 'expected a warning for the vanished task');
+    });
+
+    describe('while the reload of a saved pin comment is still pending (real services)', function () {
+      this.timeout(30000);
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      /**
+       * Real services with alpha `test` pinned in workspace state. A `// @tasks.pin` comment is saved above alpha
+       * `test`; `unpin` runs after the watcher fired but before the reload that reads the comment publishes its view.
+       * Resolves with the file and where the comment is once `unpin` is done.
+       */
+      async function unpinDuringPendingReload(
+        unpin: (handlers: Record<string, CommandHandler>) => Promise<void>,
+      ): Promise<{ file: vscode.Uri; comment: vscode.Position }> {
+        const services = await startRealServices(harness, [alphaTestId()]);
+        assert.equal(viewItemOf(services.view, alphaTestId())?.pinSource, 'state', 'alpha test should start pinned from the UI');
+        list = new TaskList(services);
+        const handlers = createCommandHandlers({ services, list });
+        const file = tasksJsonUri(alpha());
+        const { text, comment } = withPinCommentAbove(await readText(file.fsPath), 'test');
+        const reload = await holdReloadAfterWrite(harness, file, text);
+        assert.equal(viewItemOf(services.view, alphaTestId())?.pinSource, 'state', 'the view with the comment should not be published yet');
+        const pending = unpin(handlers);
+        await delay(100);
+        reload.release();
+        await pending;
+        return { file, comment };
+      }
+
+      const unpinTaskPickingTest = (handlers: Record<string, CommandHandler>): Promise<void> => {
+        pickStub = stubShowQuickPick((items) => items.find((i) => i.label === 'test'));
+        return handler(handlers, COMMANDS.unpinTask)();
+      };
+
+      const unpinItemOnTest = (handlers: Record<string, CommandHandler>): Promise<void> => handler(handlers, COMMANDS.unpinItem)(alphaTestId());
+
+      it('TB-15: Unpin Task during a pending reload keeps the stored pin of a task that gained a pin comment', async () => {
+        await unpinDuringPendingReload(unpinTaskPickingTest);
+        assert.ok(storedPins(harness.memento).includes(alphaTestId()), `stored pins: ${JSON.stringify(storedPins(harness.memento))}`);
+      });
+
+      it('TB-15: Unpin Task during a pending reload opens the new pin comment at its current place', async () => {
+        const { file, comment } = await unpinDuringPendingReload(unpinTaskPickingTest);
+        await cursorAt(file, comment);
+      });
+
+      it('TB-15: taskBar.unpinItem during a pending reload keeps the stored pin of a task that gained a pin comment', async () => {
+        await unpinDuringPendingReload(unpinItemOnTest);
+        assert.ok(storedPins(harness.memento).includes(alphaTestId()), `stored pins: ${JSON.stringify(storedPins(harness.memento))}`);
+      });
+
+      it('TB-15: taskBar.unpinItem during a pending reload opens the new pin comment at its current place', async () => {
+        const { file, comment } = await unpinDuringPendingReload(unpinItemOnTest);
+        await cursorAt(file, comment);
+      });
     });
   });
 });

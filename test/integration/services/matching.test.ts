@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
+import { parseTaskFile } from '../../../src/core/parse';
 import { taskId, WORKSPACE_FOLDER_KEY, type TaskEntry } from '../../../src/model';
 import { alpha, beta, CHANGE_TIMEOUT_MS, fakeTask, Harness, keyOf, readText, tasksJsonUri, waitFor } from './helpers';
 
@@ -132,6 +133,127 @@ describe('services: running and matching tasks', () => {
     await run(entry);
     const details = (picker.shown[0] ?? []).map((item) => item.detail ?? '');
     assert.deepEqual(details, ['echo Provider One', 'echo Provider Two']);
+  });
+
+  // VS Code reports a task that runs with no arguments as `args: []`. Such a task does not run the arguments the
+  // entry asks for: when another same-name task's arguments conflict too, neither is the entry's task.
+  describe('TB-04 same-command tasks whose arguments differ', () => {
+    /** Two tasks added to alpha: a process and a shell task, each with explicit arguments. */
+    const ADDED = [
+      '{ "label": "tb04 node", "type": "process", "command": "node", "args": ["b.js"], "problemMatcher": [] }',
+      '{ "label": "tb04 echo", "type": "shell", "command": "echo", "args": ["b"], "problemMatcher": [] }',
+    ];
+
+    /** A tasks.json process task of alpha named `name` that runs `node` with `args`. */
+    function nodeTask(name: string, args: string[]): vscode.Task {
+      return new vscode.Task({ type: 'process' }, alpha(), name, 'Workspace', new vscode.ProcessExecution('node', args), []);
+    }
+
+    /** A tasks.json shell task of alpha named `name` that runs `echo` with `args`. */
+    function echoTask(name: string, args: string[]): vscode.Task {
+      return new vscode.Task({ type: 'shell' }, alpha(), name, 'Workspace', new vscode.ShellExecution('echo', args), []);
+    }
+
+    /**
+     * Adds the tasks to alpha's file and starts the services on the real parser, so the entry carries the arguments
+     * its definition has. Returns the loaded entry `label` of alpha.
+     */
+    async function loadedRealEntry(label: string): Promise<{ run: (entry: TaskEntry) => Promise<void>; entry: TaskEntry }> {
+      const file = tasksJsonUri(alpha()).fsPath;
+      const text = await readText(file);
+      const marker = '"tasks": [';
+      const at = text.indexOf(marker);
+      assert.ok(at >= 0, 'alpha tasks.json should have a "tasks": [ array');
+      const insertAt = at + marker.length;
+      await harness.files.write(file, `${text.slice(0, insertAt)}\n    ${ADDED.join(',\n    ')},${text.slice(insertAt)}`);
+      const id = taskId(keyOf(alpha()), label);
+      const before = harness.core.viewInputs.length;
+      const { services } = harness.start(harness.memento, { parseTaskFile, buildView: harness.core.buildView });
+      await services.ready;
+      const input = await waitFor(
+        () => harness.core.viewInputs.slice(before).find((i) => i.entries.some((e) => e.id === id)),
+        CHANGE_TIMEOUT_MS,
+        `the services should load ${id}`,
+      );
+      const entry = input.entries.find((e) => e.id === id);
+      assert.ok(entry?.definition, `${id} should carry its definition`);
+      return { run: (e) => services.run(e), entry };
+    }
+
+    it('TB-04 asks between two process tasks when one runs no arguments and the other conflicting ones', async () => {
+      stubFetch(() => [nodeTask('tb04 node', []), nodeTask('tb04 node', ['a.js'])]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntry('tb04 node');
+      await run(entry);
+      assert.equal(picker.shown.length, 1, `ran without asking: ${executed.map((t) => JSON.stringify(t.definition)).join(', ')}`);
+    });
+
+    it('TB-04 offers both process tasks in that choice', async () => {
+      stubFetch(() => [nodeTask('tb04 node', []), nodeTask('tb04 node', ['a.js'])]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntry('tb04 node');
+      await run(entry);
+      assert.deepEqual((picker.shown[0] ?? []).map((item) => item.detail ?? '').sort(), ['node', 'node a.js']);
+    });
+
+    it('TB-04 asks the same way when VS Code lists the process tasks in reverse order', async () => {
+      stubFetch(() => [nodeTask('tb04 node', ['a.js']), nodeTask('tb04 node', [])]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntry('tb04 node');
+      await run(entry);
+      assert.deepEqual({ asked: picker.shown.length, ran: executed.length }, { asked: 1, ran: 0 });
+    });
+
+    it('TB-04 runs nothing when the user cancels that choice', async () => {
+      stubFetch(() => [nodeTask('tb04 node', []), nodeTask('tb04 node', ['a.js'])]);
+      stubExecute();
+      stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntry('tb04 node');
+      await run(entry);
+      assert.deepEqual(executed, []);
+    });
+
+    it('TB-04 runs the process task the user picks in that choice', async () => {
+      const other = nodeTask('tb04 node', ['a.js']);
+      stubFetch(() => [nodeTask('tb04 node', []), other]);
+      stubExecute();
+      stubPicker((items) => items.find((item) => item.detail === 'node a.js'));
+      const { run, entry } = await loadedRealEntry('tb04 node');
+      await run(entry);
+      assert.deepEqual(executed, [other]);
+    });
+
+    it('TB-04 runs the process task whose arguments match without asking, next to one with no arguments', async () => {
+      const match = nodeTask('tb04 node', ['b.js']);
+      stubFetch(() => [nodeTask('tb04 node', []), match]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntry('tb04 node');
+      await run(entry);
+      assert.deepEqual({ asked: picker.shown.length, ran: executed }, { asked: 0, ran: [match] });
+    });
+
+    it('TB-04 asks between two shell tasks when one runs no arguments and the other conflicting ones', async () => {
+      stubFetch(() => [echoTask('tb04 echo', []), echoTask('tb04 echo', ['a'])]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntry('tb04 echo');
+      await run(entry);
+      assert.deepEqual({ asked: picker.shown.length, ran: executed.length }, { asked: 1, ran: 0 });
+    });
+
+    it('TB-04 runs the shell task whose arguments match without asking, next to one with no arguments', async () => {
+      const match = echoTask('tb04 echo', ['b']);
+      stubFetch(() => [echoTask('tb04 echo', []), match]);
+      stubExecute();
+      const picker = stubPicker(() => undefined);
+      const { run, entry } = await loadedRealEntry('tb04 echo');
+      await run(entry);
+      assert.deepEqual({ asked: picker.shown.length, ran: executed }, { asked: 0, ran: [match] });
+    });
   });
 
   it('TB-04 runs nothing when the user cancels the task choice', async () => {

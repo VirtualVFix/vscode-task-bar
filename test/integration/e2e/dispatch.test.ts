@@ -14,6 +14,10 @@ const EXIT = {
   alphaTest: 42,
   alphaDuplicateTest: 43,
   betaTest: 44,
+  /** The first `os command` this file adds to beta, with the command its block for this OS gives it. */
+  osCommandFirst: 45,
+  /** The base command of both `os command` tasks: only the second one runs it. */
+  osCommandBase: 46,
 };
 
 /** How long a test may wait for VS Code to see a changed tasks.json. */
@@ -103,6 +107,34 @@ describe('e2e: V-04 dispatching real tasks through taskBar.runTask', () => {
     const finished = await dispatch(taskId(keyOf(folderNamed('alpha')), 'test'), 'test');
     assert.equal(scopeKey(finished.execution.task), keyOf(folderNamed('alpha')));
     assert.equal(finished.exitCode, EXIT.alphaTest, `exit code ${EXIT.alphaDuplicateTest} would mean the duplicate ran`);
+  });
+
+  // Both tasks share the base command. Every OS block of the first replaces it, so whatever OS runs the test, the
+  // first task runs a command the second never runs, and matching the written base command would pick the second.
+  it('TB-04 runs the first same-label task when its block for this OS replaces the base command the second one runs', async function () {
+    this.timeout(60000);
+    const services = e2e().extension.services;
+    const beta = folderNamed('beta');
+    const id = taskId(keyOf(beta), 'os command');
+    const file = tasksJsonUri(beta).fsPath;
+    const original = await fs.readFile(file, 'utf8');
+    const base = `"command": "echo os command base; exit ${EXIT.osCommandBase}"`;
+    const override = `{ "command": "echo os command first; exit ${EXIT.osCommandFirst}" }`;
+    const first = `{ "label": "os command", "type": "shell", ${base}, "windows": ${override}, "osx": ${override}, "linux": ${override}, "problemMatcher": [] }`;
+    const second = `{ "label": "os command", "type": "shell", ${base}, "problemMatcher": [] }`;
+    try {
+      await fs.writeFile(file, withTask(original, `${first},\n    ${second}`), 'utf8');
+      await hostHasTask('os command', beta, true);
+      await extensionHasEntry(services, id, true);
+
+      const finished = await dispatch(id, 'os command');
+      assert.equal(scopeKey(finished.execution.task), keyOf(beta));
+      assert.equal(finished.exitCode, EXIT.osCommandFirst, `exit code ${EXIT.osCommandBase} would mean the second task ran`);
+    } finally {
+      await fs.writeFile(file, original, 'utf8');
+      await hostHasTask('os command', beta, false);
+      await extensionHasEntry(services, id, false);
+    }
   });
 
   it('V-04 runs the task of each folder when two folders share a label', async function () {

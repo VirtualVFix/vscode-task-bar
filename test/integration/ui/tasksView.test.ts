@@ -166,6 +166,81 @@ describe('ui tasks view (TasksTreeProvider)', () => {
     });
   });
 
+  describe('row lookup across view changes (TB-30)', () => {
+    /** `count` unpinned tasks in `owner`, named so their order is easy to read. */
+    function manyItems(owner: typeof ALPHA, count: number): TaskItem[] {
+      return Array.from({ length: count }, (_, i) => item(`${owner.name} task ${String(i).padStart(4, '0')}`, { folder: owner }));
+    }
+
+    const bigAlpha = manyItems(ALPHA, 400);
+    const bigBeta = manyItems(BETA, 400);
+    const big = view({ groups: [group(ALPHA, [], bigAlpha), group(BETA, [], bigBeta)] });
+
+    /** `taskView` with every group's unpinned rows in reverse order. */
+    function reversed(taskView: TaskView): TaskView {
+      return view({ groups: taskView.groups.map((g) => group(g.folder, g.pinned, [...g.unpinned].reverse())) });
+    }
+
+    it('TB-30: lists every row of two large groups in view order', async () => {
+      const target = create(big);
+      assert.deepEqual(await children(target), groupIds(big));
+      assert.deepEqual(await children(target, groupId(big, 0)), bigAlpha.map((i) => i.entry.id));
+      assert.deepEqual(await children(target, groupId(big, 1)), bigBeta.map((i) => i.entry.id));
+    });
+
+    it('TB-30: gives every row of two large groups its own group row as parent', async () => {
+      const target = create(big);
+      const parents = await Promise.all([...bigAlpha, ...bigBeta].map(async (i) => target.getParent(i.entry.id)));
+      assert.deepEqual(parents, [...bigAlpha.map(() => groupId(big, 0)), ...bigBeta.map(() => groupId(big, 1))]);
+    });
+
+    it('TB-30: lists the rows in the new order after a view change reorders them', async () => {
+      const target = create(big);
+      await children(target, groupId(big, 0));
+      const next = reversed(big);
+      fake.setView(next);
+      assert.deepEqual(await children(target, groupId(next, 0)), [...bigAlpha].reverse().map((i) => i.entry.id));
+    });
+
+    it('TB-30: gives a row the new view dropped a bare item with no command, no menu and no parent', async () => {
+      const target = create();
+      // Looks the row up first, so whatever the provider keeps for the old view exists.
+      await treeItem(target, build.entry.id);
+      await target.getParent(build.entry.id);
+      fake.setView(view({ groups: [group(ALPHA, [lint], []), group(BETA, [watch], [test])] }));
+      const row = await treeItem(target, build.entry.id);
+      assert.equal(row.command, undefined);
+      assert.equal(row.contextValue, undefined);
+      assert.equal(await target.getParent(build.entry.id), undefined);
+      assert.deepEqual(await children(target, build.entry.id), []);
+    });
+
+    it('TB-30: gives a group row the new view dropped no children', async () => {
+      const target = create();
+      const gone = groupId(sample, 1);
+      await children(target, gone);
+      fake.setView(single);
+      assert.deepEqual(await children(target, gone), []);
+    });
+
+    it('TB-30: gives a task row that moved to the root no parent after the view change', async () => {
+      const target = create();
+      assert.equal(await target.getParent(build.entry.id), groupId(sample, 0));
+      fake.setView(single);
+      assert.equal(await target.getParent(build.entry.id), undefined);
+    });
+
+    it('TB-30: gives a row the new view still has its new item, not the old one', async () => {
+      const target = create();
+      await treeItem(target, build.entry.id);
+      const pinnedBuild: TaskItem = { ...build, pinned: true, pinSource: 'state' };
+      fake.setView(view({ groups: [group(ALPHA, [lint, pinnedBuild], []), group(BETA, [watch], [test])] }));
+      const row = await treeItem(target, build.entry.id);
+      assert.equal(row.contextValue, 'taskBar.task.pinned');
+      assert.deepEqual(row.command?.arguments, [build.entry.id]);
+    });
+  });
+
   describe('group row', () => {
     it('shows the folder name, expanded, with the taskBar.group contextValue and its id', async () => {
       const target = create();

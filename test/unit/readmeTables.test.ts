@@ -1,8 +1,13 @@
 // Keeps the README's Settings and Commands tables in step with package.json, and checks that the docs cover the
-// Tasks view: its README section and Contents entry, the CHANGELOG's Unreleased notes and the agents guide's intro.
+// Tasks view: its README section and Contents entry, its CHANGELOG announcement (under Unreleased before the
+// release, under the release after it) and the agents guide's intro.
 import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
 import { COMMANDS } from '../../src/constants';
-import { docHeadings, proseBlocks, readDoc, sectionText } from './docText';
+import { docHeadings, proseBlocks, readDoc, repoRoot, sectionText } from './docText';
 
 /** The parts of package.json these tests read. */
 interface Manifest {
@@ -127,6 +132,56 @@ function contentsLinks(): { text: string; anchor: string }[] {
 /** The heading of the README's Tasks view section, if there is one. */
 function tasksViewHeading(): string | undefined {
   return docHeadings(readme()).find((h) => /\bTasks view\b/i.test(h.text))?.text;
+}
+
+/** The release that shipped the Tasks view. Its announcement moves from `## Unreleased` to this heading. */
+const TASKS_VIEW_RELEASE = '0.4.0';
+
+/** True when `section` holds the Tasks view announcement: one entry that names the view and the setting that turns it on. */
+function announcesTasksView(section: string): boolean {
+  return proseBlocks(section).some((block) => /\bTasks view\b/i.test(block) && block.includes('`taskBar.view.enabled`'));
+}
+
+/**
+ * Why `changelog` has the Tasks view announcement in the wrong place, or undefined when it is right: under
+ * `## <TASKS_VIEW_RELEASE>` once that section exists, else under `## Unreleased`.
+ */
+function announcementProblem(changelog: string): string | undefined {
+  const sections = new Set(
+    docHeadings(changelog)
+      .filter((h) => h.level === 2)
+      .map((h) => h.text),
+  );
+  const expected = sections.has(TASKS_VIEW_RELEASE) ? TASKS_VIEW_RELEASE : sections.has('Unreleased') ? 'Unreleased' : undefined;
+  if (expected === undefined) {
+    return `the changelog has neither ## ${TASKS_VIEW_RELEASE} nor ## Unreleased`;
+  }
+  return announcesTasksView(sectionText(changelog, expected)) ? undefined : `## ${expected} does not announce the Tasks view with \`taskBar.view.enabled\``;
+}
+
+/** The announcement entry as a changelog lists it. */
+const ANNOUNCEMENT = '- A Tasks view in the side bar. It is off by default. Set `taskBar.view.enabled` to `true` to turn it on.';
+
+/** A changelog before the release: the announcement under `## Unreleased`, an older release below. */
+const BEFORE_PROMOTION = ['# Changelog', '', '## Unreleased', ANNOUNCEMENT, '- A fix of the hover.', '', '## 0.3.2', '- An older fix.', ''].join('\n');
+
+/** Runs scripts/release-changelog.mjs on `changelog` the way the release workflow does, and returns the result. */
+function promote(changelog: string, version: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'task-bar-changelog-'));
+  try {
+    writeFileSync(path.join(dir, 'CHANGELOG.md'), changelog);
+    execFileSync(process.execPath, [path.join(repoRoot(), 'scripts', 'release-changelog.mjs'), version, 'notes.md'], { cwd: dir, stdio: 'pipe' });
+    return readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** `changelog` with a new `## Unreleased` section holding `entries` above its first release. */
+function withNextUnreleased(changelog: string, entries: readonly string[]): string {
+  const at = changelog.indexOf(`## ${TASKS_VIEW_RELEASE}`);
+  assert.ok(at >= 0, `the fixture has no ## ${TASKS_VIEW_RELEASE}`);
+  return `${changelog.slice(0, at)}## Unreleased\n${entries.join('\n')}\n\n${changelog.slice(at)}`;
 }
 
 describe('README tables and the Tasks view docs', () => {
@@ -256,16 +311,51 @@ describe('README tables and the Tasks view docs', () => {
     });
   });
 
-  describe('CHANGELOG.md', () => {
-    it('mentions the Tasks view under ## Unreleased', () => {
-      const changelog = readDoc('CHANGELOG.md');
-      let unreleased: string;
-      try {
-        unreleased = sectionText(changelog, 'Unreleased');
-      } catch {
-        return assert.fail('CHANGELOG.md has no ## Unreleased section');
-      }
-      assert.match(unreleased, /\bTasks view\b/i);
+  describe('CHANGELOG.md (TB-29)', () => {
+    // The announcement lives under ## Unreleased until the release workflow renames that section to the release
+    // version. After that it belongs to the release, and the next ## Unreleased holds unrelated entries.
+    it(`TB-29: the real CHANGELOG.md announces the Tasks view under ## ${TASKS_VIEW_RELEASE}, or under ## Unreleased before that release`, () => {
+      assert.equal(announcementProblem(readDoc('CHANGELOG.md')), undefined);
+    });
+
+    it('TB-29: before promotion, accepts the announcement under ## Unreleased', () => {
+      assert.equal(announcementProblem(BEFORE_PROMOTION), undefined);
+    });
+
+    it('TB-29: before promotion, fails when ## Unreleased lacks the announcement', () => {
+      const without = BEFORE_PROMOTION.replace(`${ANNOUNCEMENT}\n`, '');
+      assert.notEqual(announcementProblem(without), undefined);
+    });
+
+    it('TB-29: before promotion, fails when the announcement sits under an older release instead of ## Unreleased', () => {
+      const misplaced = BEFORE_PROMOTION.replace(`${ANNOUNCEMENT}\n`, '').replace('- An older fix.', `${ANNOUNCEMENT}\n- An older fix.`);
+      assert.notEqual(announcementProblem(misplaced), undefined);
+    });
+
+    it(`TB-29: after the release script promotes ## Unreleased to ${TASKS_VIEW_RELEASE}, accepts the announcement there`, () => {
+      const promoted = promote(BEFORE_PROMOTION, TASKS_VIEW_RELEASE);
+      assert.ok(!/^## Unreleased\b/m.test(promoted), 'the release script left ## Unreleased in place');
+      assert.equal(announcementProblem(promoted), undefined);
+    });
+
+    it('TB-29: after promotion, accepts an unrelated next entry under a new ## Unreleased', () => {
+      const next = withNextUnreleased(promote(BEFORE_PROMOTION, TASKS_VIEW_RELEASE), ['- Go to Definition opens unsaved files.']);
+      assert.equal(announcementProblem(next), undefined);
+    });
+
+    it(`TB-29: after promotion, fails when ## ${TASKS_VIEW_RELEASE} lacks the announcement, even with a Tasks view fix under ## Unreleased`, () => {
+      const promoted = promote(BEFORE_PROMOTION.replace(`${ANNOUNCEMENT}\n`, ''), TASKS_VIEW_RELEASE);
+      const next = withNextUnreleased(promoted, ['- The Tasks view keeps its scroll position on refresh.']);
+      assert.notEqual(announcementProblem(next), undefined);
+    });
+
+    it(`TB-29: after promotion, fails when the announcement moved from ## ${TASKS_VIEW_RELEASE} to the next ## Unreleased`, () => {
+      const promoted = promote(BEFORE_PROMOTION.replace(`${ANNOUNCEMENT}\n`, ''), TASKS_VIEW_RELEASE);
+      assert.notEqual(announcementProblem(withNextUnreleased(promoted, [ANNOUNCEMENT])), undefined);
+    });
+
+    it(`TB-29: fails when the changelog has neither ## Unreleased nor ## ${TASKS_VIEW_RELEASE}`, () => {
+      assert.notEqual(announcementProblem(['# Changelog', '', '## 0.3.2', ANNOUNCEMENT, ''].join('\n')), undefined);
     });
   });
 

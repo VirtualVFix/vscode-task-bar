@@ -3,14 +3,16 @@
 // Model of VS Code (terminal task system): variables are substituted first; a `shell` task with no
 // `args` passes its `command` to the shell as is; with `args`, the command and each argument that has
 // an unquoted space get strong quotes ('...') for bash and zsh; an `npm` task runs `npm run <script>`
-// as a shell task in its folder or `path`; a `process` task starts the program with no shell.
+// as a shell task in its folder or `path`; a `process` task starts the program with no shell, a bare name found on
+// PATH. VS Code's quoting only looks for spaces, so a shell still reads `$`, backticks, `;` and quotes in a
+// filename (TB-20): the active-file task must be a process task, and a test runs it on such a filename.
 import * as assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
-import { docCodeBlocks, readDoc, sectionText, sentences } from './docText';
+import { docCodeBlocks, proseBlocks, readDoc, sectionText, sentences } from './docText';
 
 const GUIDE = 'docs/agents-task-bar.md';
 
@@ -90,6 +92,19 @@ const PATH_VARIABLES = [
   'cwd',
 ];
 
+/** Variables that hold the active file's path or part of it: text from the project's file names. */
+const ACTIVE_FILE_VARIABLES = ['file', 'relativeFile', 'relativeFileDirname', 'fileDirname', 'fileBasename', 'fileBasenameNoExtension', 'fileExtname'];
+
+/** Programs that read their arguments as shell code, or hand them to a shell script: a shell or a script runner. */
+const SHELL_RUNNERS = ['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'cmd', 'powershell', 'pwsh', 'npm', 'npx', 'pnpm', 'yarn', 'bun'];
+
+/** A folder and a file name that a shell would read as code: `$`, `$( )`, backticks, `;`, `&`, `|`, quotes, a glob and spaces. */
+const ODD_DIR = 'odd $USER dir';
+const ODD_FILE = 'it\'s "odd" $HOME $(touch canary-subst) `touch canary-tick` ; touch canary-semi & | * ü.test.ts';
+
+/** Files the odd name would create in the task's folder if a shell ran it. */
+const CANARIES = ['canary-subst', 'canary-tick', 'canary-semi'];
+
 /** Paths of one run: a workspace folder and an open test file, both with spaces in their paths. */
 interface Fixture {
   root: string;
@@ -97,6 +112,14 @@ interface Fixture {
   activeFile: string;
   bin: string;
   recordFile: string;
+  /** The node script every recording program runs. */
+  recorder: string;
+}
+
+/** The active-file variables a task uses in `command` or `args`. */
+function activeFileVariables(task: ExampleTask): string[] {
+  const text = JSON.stringify([task.command, task.args]);
+  return ACTIVE_FILE_VARIABLES.filter((name) => text.includes(`\${${name}}`));
 }
 
 /** Replaces VS Code's predefined variables in `value`. An unknown one fails the test, so none passes unchecked. */
@@ -228,7 +251,8 @@ function launchOf(task: ExampleTask, fixture: Fixture): Launch {
   const command = substitute(task.command ?? '', fixture);
   const args = stringArgs(task).map((arg) => substitute(arg, fixture));
   if (task.type === 'process') {
-    return { shell: false, file: path.resolve(cwd, command), args, cwd };
+    // A bare name is looked up on PATH, a path is taken from the task's folder.
+    return { shell: false, file: command.includes('/') ? path.resolve(cwd, command) : command, args, cwd };
   }
   if (task.args === undefined || task.args.length === 0) {
     return { shell: true, commandLine: command, cwd };
@@ -236,23 +260,35 @@ function launchOf(task: ExampleTask, fixture: Fixture): Launch {
   return { shell: true, commandLine: [command, ...args].map(quoteIfNecessary).join(' '), cwd };
 }
 
-/** A node script that appends its path, arguments and folder to the record file. */
+/**
+ * A node script that appends the program's path, its arguments and its folder to the record file. It does nothing
+ * else, so a task run on it is inert. The program path comes first in its own arguments.
+ */
 const RECORDER = [
-  '#!/usr/bin/env node',
   "const fs = require('fs');",
-  'fs.appendFileSync(process.env.TASK_BAR_RECORD, JSON.stringify({ script: __filename, argv: process.argv.slice(2), cwd: process.cwd() }) + "\\n");',
+  "const path = require('path');",
+  "const [program = '', ...argv] = process.argv.slice(2);",
+  'fs.appendFileSync(process.env.TASK_BAR_RECORD, JSON.stringify({ script: path.resolve(program), argv, cwd: process.cwd() }) + "\\n");',
   '',
 ].join('\n');
+
+/** Single-quotes a word for sh. */
+function shQuote(word: string): string {
+  return `'${word.replace(/'/g, "'\\''")}'`;
+}
 
 /** Where the recording script for `program` goes: in the fake bin folder, or at the path the task gives. */
 function scriptPathFor(program: string, cwd: string, fixture: Fixture): string {
   return program.includes('/') ? path.resolve(cwd, program) : path.join(fixture.bin, program);
 }
 
-/** Writes an executable recording script at `file`. */
-function writeRecorder(file: string): void {
+/**
+ * Writes an executable recording program at `file`. It starts this node by its full path, so a recorder named
+ * `node` on the fake PATH doesn't run itself, and `"$@"` hands on every argument as it came.
+ */
+function writeRecorder(file: string, fixture: Fixture): void {
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, RECORDER);
+  writeFileSync(file, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(fixture.recorder)} "$0" "$@"\n`);
   chmodSync(file, 0o755);
 }
 
@@ -276,6 +312,8 @@ function run(launch: Launch, shell: string, fixture: Fixture): { records: RunRec
 
 describe('agents guide commands (docs/agents-task-bar.md Example)', function () {
   let fixture: Fixture;
+  /** The same workspace with the odd file active. */
+  let oddFixture: Fixture;
 
   before(function () {
     if (process.platform === 'win32' || SHELLS.length === 0) {
@@ -286,8 +324,14 @@ describe('agents guide commands (docs/agents-task-bar.md Example)', function () 
     const activeFile = path.join(workspaceFolder, 'src', 'unit tests', 'app one.test.ts');
     mkdirSync(path.dirname(activeFile), { recursive: true });
     writeFileSync(activeFile, '');
-    fixture = { root, workspaceFolder, activeFile, bin: path.join(root, 'fake bin'), recordFile: path.join(root, 'record.jsonl') };
+    const recorder = path.join(root, 'recorder.cjs');
+    writeFileSync(recorder, RECORDER);
+    fixture = { root, workspaceFolder, activeFile, bin: path.join(root, 'fake bin'), recordFile: path.join(root, 'record.jsonl'), recorder };
     mkdirSync(fixture.bin, { recursive: true });
+    const oddFile = path.join(workspaceFolder, 'src', ODD_DIR, ODD_FILE);
+    mkdirSync(path.dirname(oddFile), { recursive: true });
+    writeFileSync(oddFile, '');
+    oddFixture = { ...fixture, activeFile: oddFile };
   });
 
   after(() => {
@@ -306,6 +350,56 @@ describe('agents guide commands (docs/agents-task-bar.md Example)', function () 
       PATH_VARIABLES.filter((name) => (task.command ?? '').includes(`\${${name}}`)).map((name) => `${task.label}: \${${name}} in "command"`),
     );
     assert.deepEqual(inCommand, [], 'a path in the command string is split by the shell at each space; put it in its own args entry');
+  });
+
+  describe('TB-20: the active file reaches its program with no shell', () => {
+    /** The Example tasks that use the active file's path. */
+    const activeFileTasks = (): ExampleTask[] => exampleTasks().filter((task) => activeFileVariables(task).length > 0);
+
+    it('TB-20: runs the active file in a "process" task, so no shell reads the filename', () => {
+      const tasks = activeFileTasks();
+      assert.ok(tasks.length > 0, 'no Example task uses the active file');
+      assert.deepEqual(
+        tasks.filter((task) => task.type !== 'process').map((task) => `${task.label}: type ${String(task.type)}`),
+        [],
+        'a shell task quotes only spaces, so `$`, backticks, `;` and quotes in a filename still reach the shell',
+      );
+    });
+
+    it("TB-20: the active-file task's program is neither a shell nor a script runner that hands the filename to one", () => {
+      const wrong = activeFileTasks().flatMap((task) => {
+        const program = path.basename(words(task.command ?? '')[0] ?? '').replace(/\.(exe|cmd|bat)$/i, '');
+        return SHELL_RUNNERS.includes(program) ? [`${task.label}: ${program}`] : [];
+      });
+      assert.deepEqual(wrong, [], 'the program must take the filename as its own argument, not run it through a shell');
+    });
+
+    it('TB-20: passes each active-file variable as a whole args entry, joined to no other text', () => {
+      const joined = activeFileTasks().flatMap((task) =>
+        stringArgs(task)
+          .filter((arg) => ACTIVE_FILE_VARIABLES.some((name) => arg.includes(`\${${name}}`)) && !/^\$\{[A-Za-z]+\}$/.test(arg))
+          .map((arg) => `${task.label}: ${JSON.stringify(arg)}`),
+      );
+      assert.deepEqual(joined, []);
+    });
+
+    it('TB-20: the text after the Example says the active-file task runs without a shell', () => {
+      const labels = activeFileTasks().map((task) => `\`${task.label}\``);
+      const saying = sentences(sectionText(readDoc(GUIDE), 'Example')).filter(
+        (s) => (labels.some((label) => s.includes(label)) || s.includes('${file}')) && /\bno shell\b|\bwithout a shell\b|\bprocess\b/i.test(s),
+      );
+      assert.ok(saying.length > 0, 'no sentence after the Example says the active-file task starts its program with no shell');
+    });
+
+    it('TB-20: the rule on running a task on the active file tells the agent to use a process task', () => {
+      const blocks = proseBlocks(sectionText(readDoc(GUIDE), 'Rules')).filter((block) => block.includes('${file}'));
+      assert.ok(blocks.length > 0, 'no rule says how to run a task on the active file');
+      assert.deepEqual(
+        blocks.filter((block) => !/"type":\s*"process"|`process`|\bprocess task\b/.test(block)),
+        [],
+        'a rule that passes ${file} must make it a process task',
+      );
+    });
   });
 
   it('TB-20: wires each hidden helper into some task\'s dependsOn, or doesn\'t say other tasks use it', () => {
@@ -335,7 +429,7 @@ describe('agents guide commands (docs/agents-task-bar.md Example)', function () 
         it(`TB-20: runs "${task.label}" with the exact arguments, folder and script`, () => {
           const intent = intentOf(task, fixture);
           const script = scriptPathFor(intent.program, intent.cwd, fixture);
-          writeRecorder(script);
+          writeRecorder(script, fixture);
           const { records, output } = run(launchOf(task, fixture), shell, fixture);
           assert.equal(records.length, 1, `expected one run of ${script}, got ${records.length}. Output: ${output}`);
           const [record] = records;
@@ -343,6 +437,24 @@ describe('agents guide commands (docs/agents-task-bar.md Example)', function () 
             { script: record?.script, argv: record?.argv, cwd: record?.cwd },
             { script, argv: intent.argv, cwd: intent.cwd },
           );
+        });
+      }
+
+      for (const task of runnable.filter((t) => activeFileVariables(t).length > 0)) {
+        it(`TB-20: hands "${task.label}" a filename with $, backticks, ;, quotes and spaces as one literal argument`, () => {
+          const intent = intentOf(task, oddFixture);
+          assert.ok(intent.argv.includes(oddFixture.activeFile), `the task's arguments don't hold the whole active file: ${JSON.stringify(intent.argv)}`);
+          const script = scriptPathFor(intent.program, intent.cwd, oddFixture);
+          writeRecorder(script, oddFixture);
+          for (const name of CANARIES) {
+            rmSync(path.join(intent.cwd, name), { force: true });
+          }
+          const { records, output } = run(launchOf(task, oddFixture), shell, oddFixture);
+          assert.equal(records.length, 1, `expected one run of ${script}, got ${records.length}. Output: ${output}`);
+          const [record] = records;
+          assert.deepEqual({ script: record?.script, argv: record?.argv }, { script, argv: intent.argv });
+          const created = CANARIES.filter((name) => existsSync(path.join(intent.cwd, name)));
+          assert.deepEqual(created, [], 'a shell ran code from the filename');
         });
       }
     });

@@ -277,6 +277,59 @@ describe('parseTaskFile', () => {
       }
     });
 
+    // A non-object member may be a task an external edit is halfway through: the history of its task must not be pruned.
+    describe('TB-05 a member that is not an object leaves the inventory incomplete', () => {
+      for (const member of ['42', '"build"', 'null', '[]', '[{ "label": "b" }]', 'true', 'false']) {
+        it(`TB-05 marks the file incomplete when a task member is ${member}`, () => {
+          const text = lines('{', '  "tasks": [', '    { "label": "a" },', `    ${member},`, '    { "label": "c" }', '  ]', '}');
+          assert.equal(parse(text).complete, false);
+        });
+      }
+
+      it('TB-05 still reads the valid tasks next to a member that is not an object', () => {
+        const result = parse(tasksJson({ label: 'a' }, 42, { label: 'c', type: 'shell' }));
+        assert.deepEqual(
+          result.entries.map((e) => [e.label, e.index]),
+          [
+            ['a', 0],
+            ['c', 2],
+          ],
+        );
+      });
+
+      it('TB-05 still warns once at a member that is not an object', () => {
+        const text = lines('{', '  "tasks": [', '    { "label": "a" },', '    "build"', '  ]', '}');
+        const result = parse(text);
+        assert.equal(result.warnings.length, 1);
+        assert.equal(warningsAt(result.warnings, { line: 3, character: 4 }).length, 1);
+      });
+
+      it('TB-05 marks the file incomplete when the only task member is not an object', () => {
+        const result = parse(tasksJson(null));
+        assert.deepEqual({ entries: result.entries, complete: result.complete }, { entries: [], complete: false });
+      });
+
+      it('TB-05 marks the file incomplete when the non-object member comes first', () => {
+        assert.equal(parse(tasksJson('build', { label: 'a' })).complete, false);
+      });
+
+      it('TB-05 marks the file incomplete when a non-object member sits among unlabeled and duplicate tasks', () => {
+        assert.equal(parse(tasksJson({ type: 'shell' }, { label: 'a' }, { label: 'a' }, 7)).complete, false);
+      });
+
+      it('TB-05 marks a workspace file incomplete when a task member is not an object', () => {
+        const result = parseWorkspace(workspaceFile({ version: '2.0.0', tasks: [{ label: 'a' }, 'oops'] }));
+        assert.deepEqual(
+          { labels: result.entries.map((e) => e.label), complete: result.complete },
+          { labels: ['a'], complete: false },
+        );
+      });
+
+      it('TB-05 keeps the file complete when every member is an object, labeled or not', () => {
+        assert.equal(parse(tasksJson({ label: 'a' }, { type: 'shell' }, {}, { label: 'Сборка 🚀' })).complete, true);
+      });
+    });
+
     it('numbers skipped tasks from 1 in warnings', () => {
       const result = parse(tasksJson(42, { label: 'a' }));
       assert.equal(result.warnings.length, 1);

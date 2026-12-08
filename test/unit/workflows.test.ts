@@ -4,7 +4,7 @@
 // covers the plain YAML these files use, no anchors or flow mappings.
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { assetBytes, fakeAsset, installFakeGh, RELEASE_SCRIPT, sha256, type FakeAsset, type FakeRelease, type UploadMode } from './fakeGh';
@@ -359,7 +359,8 @@ interface FixtureLockPackage {
 /** The fields of the fixture package-lock.json. */
 interface FixtureLock {
   name: string;
-  version: string;
+  /** Optional so a test can leave it out. */
+  version?: string;
   lockfileVersion: number;
   requires: boolean;
   packages: Record<string, FixtureLockPackage>;
@@ -413,7 +414,13 @@ interface ReleaseScenario {
   recordSha256?: string;
   /** main on the bare remote: still the tested commit (default) or moved past it by someone else's push. */
   remote?: 'current' | 'moved';
+  /** A second .vsix under another name next to the recorded one, as a wildcard upload would bring it. */
+  extraVsix?: boolean;
 }
+
+/** The second .vsix of a scenario with `extraVsix`, and its bytes. */
+const EXTRA_VSIX = `${FIXTURE_NAME}-0.3.9.vsix`;
+const EXTRA_VSIX_BYTES = Buffer.from('another package\n');
 
 /** What a simulated release job did. */
 interface ReleaseRun {
@@ -691,6 +698,10 @@ function simulateRelease(scenario: ReleaseScenario = {}): ReleaseRun {
     const vsix = readFileSync(path.join(repo, vsixName));
     writeJson(path.join(repo, 'release-asset.json'), { name: vsixName, sha256: scenario.recordSha256 ?? sha256(vsix) });
 
+    if (scenario.extraVsix) {
+      writeFileSync(path.join(repo, EXTRA_VSIX), EXTRA_VSIX_BYTES);
+    }
+
     const gh = installFakeGh(root, { release: startingRelease(scenario.release ?? 'none', vsix), uploadMode: scenario.uploadMode ?? 'ok' });
     const context: ExpressionContext = { sha, outputs: new Map() };
     const resolveEnv = (env: Map<string, string>): Record<string, string> =>
@@ -852,6 +863,172 @@ function simulateBuildTail(): BuildTailRun {
 /** The `gh release create` calls of a run. */
 function releaseCreates(run: ReleaseRun): string[] {
   return run.ghCalls.filter((call) => /^release create\b/.test(call));
+}
+
+/** A fake `npm` on PATH: it logs its arguments and exits 0. */
+interface FakeNpm {
+  bin: string;
+  /** The arguments of every call, in order. */
+  calls: () => string[][];
+}
+
+/** The node script behind the fake `npm`. */
+const FAKE_NPM_SOURCE = String.raw`'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.appendFileSync(path.join(__dirname, 'npm-calls.jsonl'), JSON.stringify(process.argv.slice(2)) + '\n');
+process.stdout.write('fake npm: ' + process.argv.slice(2).join(' ') + '\n');
+`;
+
+/** Single-quotes a word for sh. */
+function shQuote(word: string): string {
+  return `'${word.replace(/'/g, "'\\''")}'`;
+}
+
+/** Writes an `npm` into `dir`/bin that records its arguments and exits 0. */
+function installFakeNpm(dir: string): FakeNpm {
+  const bin = path.join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const source = path.join(dir, 'fake-npm.cjs');
+  writeFileSync(source, FAKE_NPM_SOURCE);
+  const npm = path.join(bin, 'npm');
+  writeFileSync(npm, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(source)} "$@"\n`);
+  chmodSync(npm, 0o755);
+  return {
+    bin,
+    calls: () => {
+      const file = path.join(dir, 'npm-calls.jsonl');
+      if (!existsSync(file)) {
+        return [];
+      }
+      return readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line) as string[]);
+    },
+  };
+}
+
+/** A publish job run to simulate. Defaults: the build job's one .vsix and its record. */
+interface PublishScenario {
+  /** release-vsix also holds a second .vsix under another name, as a wildcard upload would bring it. */
+  extraVsix?: boolean;
+  /** The sha256 in release-asset.json, when it should not match the .vsix. */
+  recordSha256?: string;
+}
+
+/** What a simulated publish job did. */
+interface PublishRun {
+  /** The step that failed, or undefined when every step it ran passed. */
+  failedStep?: Step;
+  /** Output of the steps, the failing one's stderr included. */
+  output: string;
+  /** The arguments of every `npm` call, in order. */
+  npmCalls: string[][];
+  /** Steps whose `if:` held, in order, the failing one included. Downloads count as steps here. */
+  ranSteps: number[];
+  /** The name of the recorded .vsix. */
+  vsixName: string;
+}
+
+/** The `npm` calls of a publish run that run vsce. */
+function vsceCalls(run: PublishRun): string[][] {
+  return run.npmCalls.filter((call) => call.includes('vsce'));
+}
+
+/**
+ * Runs the publish job on a fixture checkout of the tested commit, the way the runner would: each download step puts
+ * its artifact where its `path` says (the working directory when it names none), and the `run:` steps run in order
+ * with a fake `npm` first on PATH that only logs its arguments. The steps run this repo's release-github.mjs.
+ */
+function simulatePublish(scenario: PublishScenario = {}): PublishRun {
+  const publishJob = job(readWorkflow('release.yml'), 'publish');
+  const root = mkdtempSync(path.join(tmpdir(), 'task-bar-publish-'));
+  try {
+    const repo = path.join(root, 'repo');
+    mkdirSync(repo);
+    mkdirSync(path.join(root, 'tmp'));
+    // The checkout of the tested commit.
+    const tested = fixtureFiles('0.3.1');
+    copyScripts(repo);
+    writeJson(path.join(repo, 'package.json'), tested.pkg);
+    writeJson(path.join(repo, 'package-lock.json'), tested.lock);
+    writeFileSync(path.join(repo, 'CHANGELOG.md'), '# Changelog\n\n## Unreleased\n\n- A fix.\n');
+
+    // The artifacts the build job uploaded.
+    const bumped = fixtureFiles(FIXTURE_VERSION);
+    const vsixName = `${FIXTURE_NAME}-${FIXTURE_VERSION}.vsix`;
+    const vsix = Buffer.concat([Buffer.from('PK\x03\x04', 'latin1'), Buffer.from('a packaged extension ✓\n')]);
+    const json = (value: unknown): Buffer => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
+    const vsixFiles = new Map<string, Buffer>([[vsixName, vsix]]);
+    if (scenario.extraVsix) {
+      vsixFiles.set(EXTRA_VSIX, EXTRA_VSIX_BYTES);
+    }
+    const artifacts = new Map<string, Map<string, Buffer>>([
+      ['release-vsix', vsixFiles],
+      [
+        'release-files',
+        new Map<string, Buffer>([
+          ['package.json', json(bumped.pkg)],
+          ['package-lock.json', json(bumped.lock)],
+          ['CHANGELOG.md', Buffer.from(`# Changelog\n\n## ${FIXTURE_VERSION}\n\n- A fix.\n`)],
+          ['release-notes.md', Buffer.from('- A fix.\n')],
+          ['release-asset.json', json({ name: vsixName, sha256: scenario.recordSha256 ?? sha256(vsix) })],
+        ]),
+      ],
+    ]);
+
+    const npm = installFakeNpm(path.join(root, 'npm'));
+    const context: ExpressionContext = { sha: 'tested', outputs: new Map() };
+    const resolveEnv = (env: Map<string, string>): Record<string, string> =>
+      Object.fromEntries([...env].map(([key, value]) => [key, resolveExpressions(value, context)]));
+    const baseEnv: Record<string, string> = { ...cleanEnvironment(), TMPDIR: path.join(root, 'tmp') };
+    const ranSteps: number[] = [];
+    const finish = (output: string, failedStep?: Step): PublishRun => ({ failedStep, output, npmCalls: npm.calls(), ranSteps, vsixName });
+    let output = '';
+    for (const step of publishJob.steps) {
+      if (!conditionHolds(scalar(step.fields.get('if')), context)) {
+        continue;
+      }
+      if (isDownload(step)) {
+        const files = artifacts.get(step.with.get('name') ?? '');
+        if (files !== undefined) {
+          ranSteps.push(step.index);
+          const dest = path.resolve(repo, step.with.get('path') || '.');
+          mkdirSync(dest, { recursive: true });
+          for (const [name, bytes] of files) {
+            writeFileSync(path.join(dest, name), bytes);
+          }
+        }
+        continue;
+      }
+      if (step.run === '') {
+        continue;
+      }
+      ranSteps.push(step.index);
+      const outputFile = path.join(root, `output-${step.index}`);
+      const script = path.join(root, `step-${step.index}.sh`);
+      writeFileSync(outputFile, '');
+      writeFileSync(script, resolveExpressions(step.run, context));
+      const env = {
+        ...baseEnv,
+        ...resolveEnv(publishJob.env),
+        ...resolveEnv(step.env),
+        PATH: `${npm.bin}${path.delimiter}${process.env.PATH ?? ''}`,
+        GITHUB_SHA: 'tested',
+        GITHUB_OUTPUT: outputFile,
+        RUNNER_TEMP: path.join(root, 'tmp'),
+      };
+      try {
+        output += execFileSync('bash', ['-e', script], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (error) {
+        return finish(output + failureText(error), step);
+      }
+    }
+    return finish(output);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1545,6 +1722,304 @@ describe('release.yml', () => {
         }
       });
     }
+  });
+
+  // The tag of 0.4.0 failed its own unit suite: nothing ran the tests on the tree the build bumps, with the CHANGELOG
+  // section renamed. The build job runs them there, before packaging; the release job, which holds the write token,
+  // stays free of npm and commits only what the build produced.
+  describe('TB-29: the build job runs the unit suite on the bumped tree', () => {
+    /** True for a step that runs `npm run test:unit`. */
+    const runsUnitTests = (s: Step): boolean => /\bnpm run test:unit\b/.test(s.run);
+
+    /** The build job's step that runs the unit suite, failing when there is none or more than one. */
+    function unitTestStep(): Step {
+      const steps = job(release(), 'build').steps.filter(runsUnitTests);
+      assert.equal(steps.length, 1, `build steps that run npm run test:unit: ${steps.map((s) => s.index).join(', ') || 'none'}`);
+      const [only] = steps;
+      assert.ok(only);
+      return only;
+    }
+
+    /** The index of the first build step that passes `test`, failing when there is none. */
+    function buildIndex(name: string, test: (s: Step) => boolean): number {
+      const at = firstIndex(job(release(), 'build').steps, test);
+      assert.ok(at >= 0, `the build job has no step that does: ${name}`);
+      return at;
+    }
+
+    it('TB-29: build runs npm run test:unit in a step of its own after the version bump', () => {
+      const bump = buildIndex('npm version', (s) => /\bnpm version\b/.test(s.run));
+      assert.ok(unitTestStep().index > bump, `npm run test:unit (step ${unitTestStep().index}) does not run after npm version (step ${bump})`);
+    });
+
+    it('TB-29: build runs npm run test:unit after it moves Unreleased in CHANGELOG.md', () => {
+      const changelog = buildIndex('move Unreleased in CHANGELOG.md', (s) => /release-changelog/.test(s.run));
+      assert.ok(unitTestStep().index > changelog, `npm run test:unit (step ${unitTestStep().index}) does not run after the changelog move (step ${changelog})`);
+    });
+
+    it('TB-29: build runs npm run test:unit before it packages the .vsix', () => {
+      const packaging = buildIndex('package the .vsix', (s) => /npm run package\b|vsce package\b/.test(s.run));
+      assert.ok(unitTestStep().index < packaging, `npm run test:unit (step ${unitTestStep().index}) does not run before packaging (step ${packaging})`);
+    });
+
+    it('TB-29: build runs npm run test:unit before it uploads release-vsix or release-files', () => {
+      for (const name of ['release-vsix', 'release-files']) {
+        const upload = buildIndex(`upload ${name}`, (s) => isUpload(s) && s.with.get('name') === name);
+        assert.ok(unitTestStep().index < upload, `npm run test:unit (step ${unitTestStep().index}) does not run before the upload of ${name} (step ${upload})`);
+      }
+    });
+
+    it('TB-29: build runs npm ci, bumps, moves the changelog, runs the unit suite and packages in that order', () => {
+      assertOrder(job(release(), 'build'), [
+        ['npm ci', (s) => /\bnpm ci\b/.test(s.run)],
+        ['npm version', (s) => /\bnpm version\b/.test(s.run)],
+        ['move Unreleased in CHANGELOG.md', (s) => /release-changelog/.test(s.run)],
+        ['npm run test:unit', runsUnitTests],
+        ['package the .vsix', (s) => /npm run package\b|vsce package\b/.test(s.run)],
+      ]);
+    });
+
+    it('TB-29: a failed unit test stops the build: the step has no if:, no continue-on-error and no || true', () => {
+      const step = unitTestStep();
+      assert.equal(scalar(step.fields.get('if')), '', `the unit-test step is conditional: ${scalar(step.fields.get('if'))}`);
+      assert.ok(!step.fields.has('continue-on-error'), 'the unit-test step continues on error');
+      assert.ok(!/\|\|\s*(true\b|:(?=\s|$)|exit 0\b)/m.test(step.run), `the unit-test step swallows a failure:\n${step.run}`);
+      const build = job(release(), 'build');
+      assert.ok(!build.fields.has('continue-on-error'), 'the build job continues on error');
+    });
+
+    it('TB-29: the release job, which commits and tags, runs no npm command, the unit suite included', () => {
+      for (const step of job(release(), 'release').steps) {
+        assert.ok(!/(^|[\s;&|(])(npm|npx|yarn|pnpm)\s/m.test(step.run), `release step ${step.index} runs npm:\n${step.run}`);
+        assert.ok(!/\btest:unit\b|\bmocha\b/.test(step.run), `release step ${step.index} runs the unit suite:\n${step.run}`);
+      }
+    });
+
+    it('TB-29: the release job needs the build job, so a failed unit test stops the commit and the tag', () => {
+      assert.ok(job(release(), 'release').needs.includes('build'), 'release must need build');
+    });
+  });
+
+  describe('HK-27: the release checks both lockfile version fields', function () {
+    // Each simulated run makes a git repo and a .vsix and runs several bash steps.
+    this.timeout(30_000);
+
+    /** Fails unless the run stopped at the check step, before the commit, with no gh call and the remote unchanged. */
+    function assertStoppedAtVersionCheck(run: ReleaseRun): void {
+      assert.ok(run.failedStep, `the release job went on past the check:\n${run.output}`);
+      assert.ok(callsScript(run.failedStep, 'check-tag'), `the run failed at step ${run.failedStep.index}, not the check step:\n${run.output}`);
+      assert.ok(!run.ranSteps.includes(run.commitIndex), `the commit step ran: steps ${run.ranSteps.join(', ')}`);
+      assert.ok(!run.ranSteps.includes(run.pushIndex), `the push step ran: steps ${run.ranSteps.join(', ')}`);
+      assert.deepEqual(run.ghCalls, [], `gh was called: ${run.ghCalls.join(' | ')}`);
+      assert.equal(run.remote.main, run.remote.mainBefore, 'main on the remote changed');
+      assert.equal(run.remote.tag, undefined, `the remote has tag v${FIXTURE_VERSION}`);
+    }
+
+    /** The bumped lockfile with `version` as packages[""].version, or with none when it is undefined. */
+    function lockWithRootVersion(version: string | undefined): FixtureLock {
+      const { lock } = fixtureFiles(FIXTURE_VERSION);
+      const rootPackage = lock.packages[''];
+      assert.ok(rootPackage, 'the fixture lockfile has no root package');
+      if (version === undefined) {
+        delete rootPackage.version;
+      } else {
+        rootPackage.version = version;
+      }
+      return lock;
+    }
+
+    it('HK-27: the release job stops at the check when the lockfile version is still the old one', () => {
+      const { lock } = fixtureFiles(FIXTURE_VERSION);
+      lock.version = '0.3.1';
+      assertStoppedAtVersionCheck(simulateRelease({ lock }));
+    });
+
+    it('HK-27: the release job stops at the check when the lockfile\'s packages[""].version is still the old one', () => {
+      assertStoppedAtVersionCheck(simulateRelease({ lock: lockWithRootVersion('0.3.1') }));
+    });
+
+    it('HK-27: the release job stops at the check when the lockfile has no top-level version', () => {
+      const { lock } = fixtureFiles(FIXTURE_VERSION);
+      delete lock.version;
+      assertStoppedAtVersionCheck(simulateRelease({ lock }));
+    });
+
+    it('HK-27: the release job stops at the check when the lockfile\'s root package has no version', () => {
+      assertStoppedAtVersionCheck(simulateRelease({ lock: lockWithRootVersion(undefined) }));
+    });
+
+    it('HK-27: the release job stops at the check when the lockfile version is a later one than $VERSION', () => {
+      const { lock } = fixtureFiles(FIXTURE_VERSION);
+      lock.version = '0.4.1';
+      assertStoppedAtVersionCheck(simulateRelease({ lock }));
+    });
+
+    it('HK-27: a stale lockfile version stops the job with a message that names package-lock.json and its version field', () => {
+      const { lock } = fixtureFiles(FIXTURE_VERSION);
+      lock.version = '0.3.1';
+      const run = simulateRelease({ lock });
+      assert.ok(run.failedStep, `the release job went on past the check:\n${run.output}`);
+      assert.match(run.output, /package-lock\.json/, `the message does not name package-lock.json:\n${run.output}`);
+      assert.match(run.output, /\bversion\b/, `the message does not name the version field:\n${run.output}`);
+    });
+
+    it('HK-27: a stale packages[""].version stops the job with a message that names that field', () => {
+      const run = simulateRelease({ lock: lockWithRootVersion('0.3.1') });
+      assert.ok(run.failedStep, `the release job went on past the check:\n${run.output}`);
+      assert.match(run.output, /package-lock\.json/, `the message does not name package-lock.json:\n${run.output}`);
+      assert.match(run.output, /packages\[\s*(""|'')\s*\]|root package/i, `the message does not name packages[""].version:\n${run.output}`);
+    });
+
+    // On a re-run the commit and push steps are skipped, so the lockfile check must not live in a step that a found
+    // tag skips: otherwise github-release would publish a tag whose lockfile holds a stale version.
+    it('HK-27: a re-run whose tag holds a stale lockfile version stops at the check, before github-release', () => {
+      const run = simulateRelease({ tagged: true, lock: lockWithRootVersion('0.3.1') });
+      assert.ok(run.failedStep, `the release job went on past the check:\n${run.output}`);
+      assert.ok(callsScript(run.failedStep, 'check-tag'), `the run failed at step ${run.failedStep.index}, not the check step:\n${run.output}`);
+      assert.match(run.output, /package-lock\.json/, `the check step failed, but not over the lockfile:\n${run.output}`);
+      assert.deepEqual(run.ghCalls, [], `gh was called: ${run.ghCalls.join(' | ')}`);
+      assert.equal(run.release, null, 'a GitHub Release was made');
+      assert.equal(run.remote.main, run.remote.mainBefore, 'main on the remote changed');
+    });
+  });
+
+  // One .vsix goes from the build to both consumers: the release job (GitHub Release) and the publish job
+  // (Marketplace). Both check it against release-asset.json, by name and SHA-256, with release-github.mjs verify.
+  describe('HK-30: one recorded .vsix for both consumers', () => {
+    /** The expression of the build job's version output. */
+    const BUMP_VERSION = /^\$\{\{\s*steps\.bump\.outputs\.version\s*\}\}$/;
+    /** The expression of the version output in the jobs after the build. */
+    const BUILD_VERSION = /^\$\{\{\s*needs\.build\.outputs\.version\s*\}\}$/;
+
+    /** The steps of a job that run release-github.mjs verify, with their calls. */
+    function verifyCalls(j: Job): Array<{ step: Step; call: ScriptCall }> {
+      return j.steps.flatMap((step) => scriptCalls(step.run).filter((c) => c.command === 'verify').map((call) => ({ step, call })));
+    }
+
+    /** Where a version argument of a step comes from: the expression of $VERSION in the step or job env, or the argument. */
+    function versionSource(j: Job, step: Step, arg: string): string {
+      if (/^\$\{?VERSION\}?$/.test(arg)) {
+        return step.env.get('VERSION') ?? j.env.get('VERSION') ?? '';
+      }
+      return arg;
+    }
+
+    /** The name of this repo's package.json, which verify puts in front of -<version>.vsix. */
+    function packageName(): string {
+      const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { name?: unknown };
+      assert.equal(typeof pkg.name, 'string', 'package.json has no name');
+      return String(pkg.name);
+    }
+
+    it('HK-30: the package name is vscode-task-bar, the name every .vsix path below uses', () => {
+      assert.equal(packageName(), FIXTURE_NAME);
+    });
+
+    it('HK-30: the build uploads release-vsix as exactly <name>-${{ steps.bump.outputs.version }}.vsix, no wildcard', () => {
+      const upload = job(release(), 'build').steps.find((s) => isUpload(s) && s.with.get('name') === 'release-vsix');
+      assert.ok(upload, 'build uploads no release-vsix artifact');
+      const paths = artifactPaths(upload);
+      assert.equal(paths.length, 1, `release-vsix paths: ${paths.join(', ')}`);
+      const [only = ''] = paths;
+      assert.ok(!/[*?[]/.test(only), `release-vsix uploads a wildcard: ${only}`);
+      const prefix = `${packageName()}-`;
+      assert.ok(only.startsWith(prefix) && only.endsWith('.vsix'), `release-vsix path is not ${prefix}<version>.vsix: ${only}`);
+      assert.match(only.slice(prefix.length, -'.vsix'.length), BUMP_VERSION, `release-vsix path is not named after the bumped version: ${only}`);
+    });
+
+    it('HK-30: the release job runs release-github.mjs verify "$VERSION" before it reads the .vsix with unzip', () => {
+      const releaseJob = job(release(), 'release');
+      const check = releaseJob.steps.find((s) => callsScript(s, 'check-tag'));
+      assert.ok(check, 'release has no check step');
+      const [first] = verifyCalls(releaseJob);
+      assert.ok(first, 'the release job runs no release-github.mjs verify');
+      assert.match(first.call.args[0] ?? '', VERSION_ARGUMENT, `verify is not given the version: ${JSON.stringify(first.call)}`);
+      assert.ok(first.call.args.length === 1 || first.call.args[1] === 'release-asset.json', `verify reads another record: ${JSON.stringify(first.call)}`);
+      const unzipLine = (s: Step): number => logicalLines(s.run).findIndex((line) => !line.trimStart().startsWith('#') && /\bunzip\b/.test(line));
+      const verifyLine = (s: Step): number => logicalLines(s.run).findIndex((line) => scriptCalls(line).some((c) => c.command === 'verify'));
+      assert.ok(unzipLine(check) >= 0, `the check step does not read the .vsix with unzip:\n${check.run}`);
+      assert.ok(
+        first.step.index < check.index || (first.step.index === check.index && verifyLine(check) < unzipLine(check)),
+        `verify (step ${first.step.index}) does not run before unzip in the check step (step ${check.index})`,
+      );
+    });
+
+    it('HK-30: the publish job downloads release-files into a release-files folder', () => {
+      const download = job(release(), 'publish').steps.find((s) => isDownload(s) && s.with.get('name') === 'release-files');
+      assert.ok(download, 'publish does not download release-files');
+      assert.equal((download.with.get('path') ?? '').replace(/^\.\//, '').replace(/\/$/, ''), 'release-files', `release-files lands in: ${download.with.get('path') ?? '.'}`);
+    });
+
+    it('HK-30: the publish job runs verify "$VERSION" release-files/release-asset.json after both downloads and before vsce publish', () => {
+      const publishJob = job(release(), 'publish');
+      const calls = verifyCalls(publishJob);
+      assert.equal(calls.length, 1, `verify calls in publish: ${JSON.stringify(calls.map((c) => c.call))}`);
+      const [only] = calls;
+      assert.ok(only);
+      assert.match(only.call.args[0] ?? '', VERSION_ARGUMENT, `verify is not given the version: ${JSON.stringify(only.call)}`);
+      assert.equal(only.call.args[1], 'release-files/release-asset.json', `verify reads another record: ${JSON.stringify(only.call)}`);
+      const downloads = publishJob.steps.filter((s) => isDownload(s) && ['release-vsix', 'release-files'].includes(s.with.get('name') ?? ''));
+      assert.equal(downloads.length, 2, `publish downloads: ${downloads.map((s) => s.with.get('name')).join(', ')}`);
+      const publish = firstIndex(publishJob.steps, (s) => /\bvsce\b[^\n]*\bpublish\b/.test(s.run));
+      assert.ok(publish >= 0, 'publish has no vsce publish step');
+      for (const download of downloads) {
+        assert.ok(download.index < only.step.index, `verify (step ${only.step.index}) runs before the download of ${download.with.get('name') ?? ''} (step ${download.index})`);
+      }
+      assert.ok(only.step.index < publish, `verify (step ${only.step.index}) does not run before vsce publish (step ${publish})`);
+    });
+
+    it('HK-30: vsce publish takes --packagePath <name>-$VERSION.vsix with the same version verify checks', () => {
+      const publishJob = job(release(), 'publish');
+      const publish = publishJob.steps.find((s) => /\bvsce\b[^\n]*\bpublish\b/.test(s.run));
+      assert.ok(publish, 'publish has no vsce publish step');
+      const [only] = verifyCalls(publishJob);
+      assert.ok(only, 'the publish job runs no release-github.mjs verify');
+      const words = shellWords(logicalLines(publish.run).find((line) => /\bvsce\b[^\n]*\bpublish\b/.test(line)) ?? '');
+      const packagePath = words[words.indexOf('--packagePath') + 1] ?? '';
+      const match = new RegExp(`^${packageName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\$\\{?VERSION\\}?)\\.vsix$`).exec(packagePath);
+      const versionArg = match?.[1];
+      assert.ok(versionArg, `--packagePath is not ${packageName()}-$VERSION.vsix: ${packagePath}`);
+      const published = versionSource(publishJob, publish, versionArg);
+      const verified = versionSource(publishJob, only.step, only.call.args[0] ?? '');
+      assert.match(published, BUILD_VERSION, `vsce publish takes its version from ${published || 'nothing'}`);
+      assert.match(verified, BUILD_VERSION, `verify takes its version from ${verified || 'nothing'}`);
+    });
+
+    describe('HK-30: simulated runs with two .vsix files or a wrong digest', function () {
+      // Each simulated run makes a git repo and a .vsix and runs several bash steps.
+      this.timeout(30_000);
+
+      it('HK-30: a simulated release with a second .vsix next to the recorded one stops before the commit with no gh call', () => {
+        const run = simulateRelease({ extraVsix: true });
+        assert.ok(run.failedStep, `the release job went on with two .vsix files:\n${run.output}`);
+        assert.ok(run.failedStep.index < run.commitIndex, `the release job failed at step ${run.failedStep.index}, not before the commit (step ${run.commitIndex}):\n${run.output}`);
+        assert.deepEqual(run.ghCalls, [], `gh was called: ${run.ghCalls.join(' | ')}`);
+        assert.equal(run.remote.main, run.remote.mainBefore, 'main on the remote changed');
+      });
+
+      it('HK-30: a simulated publish job with a second .vsix next to the recorded one stops before vsce publish', () => {
+        const run = simulatePublish({ extraVsix: true });
+        assert.ok(run.failedStep, `the publish job went on with two .vsix files:\n${run.output}`);
+        assert.deepEqual(vsceCalls(run), [], `vsce ran: ${JSON.stringify(vsceCalls(run))}`);
+      });
+
+      it('HK-30: a simulated publish job whose .vsix does not match the recorded SHA-256 stops before vsce publish', () => {
+        const run = simulatePublish({ recordSha256: '0'.repeat(64) });
+        assert.ok(run.failedStep, `the publish job went on with a wrong digest:\n${run.output}`);
+        assert.deepEqual(vsceCalls(run), [], `vsce ran: ${JSON.stringify(vsceCalls(run))}`);
+      });
+
+      it('HK-30: a simulated publish job with one recorded .vsix runs verify, then vsce publish with that .vsix', () => {
+        const publishJob = job(release(), 'publish');
+        const run = simulatePublish();
+        assert.equal(run.failedStep?.index, undefined, `step ${run.failedStep?.index} failed:\n${run.output}`);
+        const verifyStep = verifyCalls(publishJob)[0]?.step.index;
+        assert.ok(verifyStep !== undefined && run.ranSteps.includes(verifyStep), `verify did not run: steps ${run.ranSteps.join(', ')}`);
+        const [vsce] = vsceCalls(run);
+        assert.ok(vsce, `vsce publish never ran: ${JSON.stringify(run.npmCalls)}`);
+        assert.equal(vsce[vsce.indexOf('--packagePath') + 1], run.vsixName, `vsce publish: ${vsce.join(' ')}`);
+      });
+    });
   });
 
   describe('BH-24: least privilege', () => {

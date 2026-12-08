@@ -1,19 +1,22 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import { STATE_KEYS } from '../../../src/constants';
-import type { CoreFunctions } from '../../../src/contracts';
+import type { CoreFunctions, TaskBarServices } from '../../../src/contracts';
 import { parseTaskFile } from '../../../src/core/parse';
+import { createServices } from '../../../src/integration';
 import { taskId } from '../../../src/model';
 import {
   alpha,
   beta,
   CHANGE_TIMEOUT_MS,
+  fakeContext,
   Harness,
   keyOf,
   LOAD_TIMEOUT_MS,
   readText,
   ReadFileStub,
   RecordingMemento,
+  type ServicesContext,
   sleep,
   type Stubs,
   tasksJsonUri,
@@ -258,6 +261,55 @@ describe('services: history while a task file is broken', function () {
     await services.refresh();
     assertRecovered();
     assert.equal(storedHistory(harness.memento)[betaLint()], seededHistory()[betaLint()], 'beta lint should keep its original start time');
+  });
+
+  /** Every alpha `test` task object, the fixture's and its ignored duplicate, as a regular expression. */
+  const ALPHA_TEST_OBJECT = /\{\s*"label": "test",[^{}]*\}/g;
+
+  it('TB-05: keeps alpha test history through a non-object member in its place, read by the real parser', async () => {
+    // An external edit leaves a number where the task object was, for a moment. Both `test` objects go, so no
+    // duplicate takes the id over.
+    const file = tasksJsonUri(alpha()).fsPath;
+    const original = await readText(file);
+    const broken = original.replace(ALPHA_TEST_OBJECT, '42');
+    assert.ok(!broken.includes('"label": "test"'), 'both alpha test objects should become a number');
+    await harness.files.write(file, broken);
+    const core: CoreFunctions = { parseTaskFile, buildView: harness.core.buildView };
+    const { services } = harness.start(harness.memento, core);
+    await services.ready;
+    await startBetaDeploy(harness.memento);
+    await harness.files.write(file, original);
+    await services.refresh();
+    assertRecovered();
+  });
+
+  it('TB-05: still lists the valid siblings of a non-object member, read by the real parser', async () => {
+    const file = tasksJsonUri(alpha()).fsPath;
+    await harness.files.write(file, (await readText(file)).replace(ALPHA_TEST_OBJECT, '42'));
+    const core: CoreFunctions = { parseTaskFile, buildView: harness.core.buildView };
+    const { services } = harness.start(harness.memento, core);
+    await services.ready;
+    const ids = (harness.core.lastInput()?.entries ?? []).map((entry) => entry.id);
+    assert.ok(ids.includes(alphaBuild()), `alpha build should still show: ${ids.join(', ')}`);
+    assert.ok(!ids.includes(alphaTest()), 'the number is no task');
+  });
+
+  it('TB-05: still prunes a task really deleted from a healthy file, read by the real parser', async () => {
+    const file = tasksJsonUri(alpha()).fsPath;
+    const original = await readText(file);
+    // Deletes both `test` objects with their separating commas, so the file stays valid JSON with comments.
+    const deleted = original
+      .replace(/\{\s*"label": "test",[^{}]*\},/, '')
+      .replace(/\},(\s*)\{\s*"label": "test",[^{}]*\}/, '}$1');
+    assert.ok(!deleted.includes('"label": "test"'), 'both alpha test objects should be deleted');
+    await harness.files.write(file, deleted);
+    const core: CoreFunctions = { parseTaskFile, buildView: harness.core.buildView };
+    const { services } = harness.start(harness.memento, core);
+    await services.ready;
+    await startBetaDeploy(harness.memento);
+    const stored = storedHistory(harness.memento);
+    assert.ok(!(alphaTest() in stored), 'a confirmed deletion should still prune the task history');
+    assert.equal(stored[alphaBuild()], seededHistory()[alphaBuild()], 'alpha build should keep its start time');
   });
 
   it('TB-05: prunes a task removed from a healthy file and a folder that left the workspace, read by the real parser', async () => {
@@ -559,5 +611,208 @@ describe('services: a failed history write', function () {
     await terminateAllTasks();
     await startBetaDeploy(memento);
     assert.equal(harness.window.linesWith('error', 'Could not save the task history').length, 1, 'the failure should be logged once');
+  });
+});
+
+/** A memento that holds the next history write open, once armed, until `release()`. */
+class HeldHistoryMemento extends RecordingMemento {
+  private armed = false;
+  private open: (() => void) | undefined;
+  /** True once a history write is held. */
+  held = false;
+
+  /** Holds the next history write. */
+  holdNextHistoryWrite(): void {
+    this.armed = true;
+  }
+
+  /** Lets the held write go on. */
+  release(): void {
+    this.open?.();
+  }
+
+  override update(key: string, value: unknown): Thenable<void> {
+    if (!this.armed || key !== STATE_KEYS.history) {
+      return super.update(key, value);
+    }
+    this.armed = false;
+    this.held = true;
+    const opened = new Promise<void>((resolve) => {
+      this.open = resolve;
+    });
+    return opened.then(() => super.update(key, value));
+  }
+}
+
+/** The services' drain promise (TB-31). Fails the test when the services don't offer one. */
+function drainedOf(services: TaskBarServices): Promise<void> {
+  const drained: unknown = 'drained' in services ? services.drained : undefined;
+  assert.ok(drained instanceof Promise, 'the services should offer a `drained` promise for deactivate() to return');
+  return Promise.resolve(drained).then(() => undefined);
+}
+
+describe('services: history writes queued when the services are disposed', function () {
+  this.timeout(30000);
+  let harness: Harness;
+
+  beforeEach(async () => {
+    await terminateAllTasks();
+    harness = new Harness();
+  });
+
+  afterEach(async () => {
+    await harness.teardown();
+  });
+
+  /** Starts a short test-source task `name` in `folder`. Resolves with the time its start event arrived. */
+  async function startSeen(folder: vscode.WorkspaceFolder, name: string): Promise<number> {
+    let seenAt: number | undefined;
+    const listener = vscode.tasks.onDidStartTask((event) => {
+      if (event.execution.task.name === name && event.execution.task.source === 'taskBarTestSource' && seenAt === undefined) {
+        seenAt = Date.now();
+      }
+    });
+    try {
+      await vscode.tasks.executeTask(new vscode.Task({ type: 'process' }, folder, name, 'taskBarTestSource', new vscode.ProcessExecution('node', ['-e', '']), []));
+      return await waitFor(() => seenAt, RUN_TIMEOUT_MS, `${name} should start`);
+    } finally {
+      listener.dispose();
+    }
+  }
+
+  /** When a start was recorded: after the test started it, and at most a little after its start event. */
+  interface StartWindow {
+    readonly before: number;
+    readonly seenAt: number;
+  }
+
+  /**
+   * Loads services on a memento that holds the first history write: the start of alpha `build`. Starts beta `deploy`,
+   * which queues behind it, then disposes the services. The held write is still open when this resolves.
+   */
+  async function disposeWithQueuedStart(): Promise<{
+    memento: HeldHistoryMemento;
+    services: TaskBarServices;
+    build: StartWindow;
+    deploy: StartWindow;
+    events: () => number;
+  }> {
+    const memento = new HeldHistoryMemento();
+    harness.stubs.onRestore(() => memento.release());
+    const { services } = await harness.startLoaded(memento);
+    let events = 0;
+    services.onDidChangeView(() => (events += 1));
+    memento.holdNextHistoryWrite();
+    const buildBefore = Date.now();
+    const buildSeen = await startSeen(alpha(), 'build');
+    await waitFor(() => memento.held, RUN_TIMEOUT_MS, 'the history write of alpha build should be held');
+    const deployBefore = Date.now();
+    const deploySeen = await startSeen(beta(), 'deploy');
+    // The services' listener ran before ours, so the start is queued; the margin is for safety.
+    await sleep(100);
+    services.dispose();
+    const disposedEvents = events;
+    return {
+      memento,
+      services,
+      build: { before: buildBefore, seenAt: buildSeen },
+      deploy: { before: deployBefore, seenAt: deploySeen },
+      events: () => events - disposedEvents,
+    };
+  }
+
+  function assertStampIn(stamp: number | undefined, window: StartWindow, what: string): void {
+    assert.ok(stamp !== undefined, `${what} should have a start time`);
+    assert.ok(stamp >= window.before && stamp <= window.seenAt + 100, `${what}: ${stamp} should be when it started (${window.seenAt})`);
+  }
+
+  it('TB-31: both starts are in the history read by services reopened after the held write ends', async () => {
+    const { memento, build, deploy } = await disposeWithQueuedStart();
+    memento.release();
+    await waitFor(() => storedHistory(memento)[betaDeploy()], CHANGE_TIMEOUT_MS, 'the start queued behind the held write should be saved');
+    const { input } = await harness.startLoaded(memento);
+    assertStampIn(input.history[alphaBuild()], build, 'alpha build');
+    assertStampIn(input.history[betaDeploy()], deploy, 'beta deploy');
+  });
+
+  it('TB-31: drained waits for the held write and the start queued behind it', async () => {
+    const { memento, services, build, deploy } = await disposeWithQueuedStart();
+    const drained = drainedOf(services);
+    const early = await Promise.race([drained.then(() => 'drained' as const), sleep(300).then(() => 'pending' as const)]);
+    assert.equal(early, 'pending', 'drained should wait while a history write is held');
+    memento.release();
+    await drained;
+    const stored = storedHistory(memento);
+    assertStampIn(stored[alphaBuild()], build, 'alpha build');
+    assertStampIn(stored[betaDeploy()], deploy, 'beta deploy');
+  });
+
+  it('TB-31: fires no view event and builds no view while the queued writes finish after dispose', async () => {
+    const { memento, events } = await disposeWithQueuedStart();
+    const builds = harness.core.viewInputs.length;
+    memento.release();
+    await waitFor(() => storedHistory(memento)[alphaBuild()], CHANGE_TIMEOUT_MS, 'the held write should end');
+    await sleep(500);
+    assert.equal(events(), 0, 'no view event after dispose');
+    assert.equal(harness.core.viewInputs.length, builds, 'no rebuild after dispose');
+  });
+
+  describe('a history write that never ends', () => {
+    /** The shutdown budget the tests inject, far below the real one. */
+    const BUDGET_MS = 200;
+    /** How much later than the budget `drained` may resolve. */
+    const SLACK_MS = 1000;
+
+    /**
+     * `createServices` with the options parameter TB-31 adds for the shutdown budget. Typed here so this file compiles
+     * before the parameter exists; an older `createServices` ignores the options and keeps its own budget.
+     */
+    const createWithOptions = createServices as (
+      context: ServicesContext,
+      core: CoreFunctions,
+      options: { shutdownBudgetMs: number },
+    ) => TaskBarServices;
+
+    /**
+     * Services with a `BUDGET_MS` budget on a memento whose history write for alpha `build` never ends (until teardown),
+     * disposed while that write hangs. Resolves with the services and when they were disposed.
+     */
+    async function disposeWithHangingWrite(): Promise<{ services: TaskBarServices; disposedAt: number }> {
+      const memento = new HeldHistoryMemento();
+      harness.stubs.onRestore(() => memento.release());
+      const builds = harness.core.viewInputs.length;
+      const services = createWithOptions(fakeContext(memento), harness.core, { shutdownBudgetMs: BUDGET_MS });
+      try {
+        await services.ready;
+        await waitFor(() => harness.core.viewInputs.length > builds, LOAD_TIMEOUT_MS, 'the services should build a first view');
+        memento.holdNextHistoryWrite();
+        await startSeen(alpha(), 'build');
+        await waitFor(() => memento.held, RUN_TIMEOUT_MS, 'the history write of alpha build should hang');
+      } finally {
+        services.dispose();
+      }
+      return { services, disposedAt: Date.now() };
+    }
+
+    it('TB-31: drained resolves within the injected shutdown budget when a history write never ends', async () => {
+      const { services, disposedAt } = await disposeWithHangingWrite();
+      const outcome = await Promise.race([
+        drainedOf(services).then(() => 'drained' as const),
+        sleep(BUDGET_MS + SLACK_MS).then(() => 'still waiting' as const),
+      ]);
+      assert.equal(outcome, 'drained', `drained should resolve within ${BUDGET_MS} ms plus ${SLACK_MS} ms of slack`);
+      assert.ok(Date.now() - disposedAt <= BUDGET_MS + SLACK_MS, `drained took ${Date.now() - disposedAt} ms`);
+    });
+
+    it('TB-31: logs how many history writes are left when the shutdown budget runs out', async () => {
+      const { services } = await disposeWithHangingWrite();
+      await Promise.race([drainedOf(services), sleep(BUDGET_MS + SLACK_MS)]);
+      const lines = harness.window.anyLinesWith('history').filter((line) => /\b1\b/.test(line.message));
+      assert.equal(
+        lines.length,
+        1,
+        `one log line should say 1 history write is left: ${JSON.stringify(harness.window.lines.map((line) => line.message))}`,
+      );
+    });
   });
 });

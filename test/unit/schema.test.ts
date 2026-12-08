@@ -3,14 +3,16 @@ import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { parseTaskFile } from '../../src/core/parse';
+import { buildView } from '../../src/core/view';
 import { WORKSPACE_FOLDER_KEY, type TaskEntry, type TaskFileSource } from '../../src/model';
+import { FOLDER_A, labels, makeInput, WORKSPACE } from './helpers';
 
 const SCHEMA_DIR = path.resolve(__dirname, '../../../schemas');
 
 /** The schema files the extension contributes, by file name. */
 const SCHEMA_FILES = ['tasks.schema.json', 'code-workspace.schema.json'] as const;
 
-/** A `hide` property schema and the path that led to it. */
+/** A property schema, such as `hide`, and the path that led to it. */
 interface FoundHide {
   where: string;
   schema: Record<string, unknown>;
@@ -41,6 +43,14 @@ function resolvePointer(document: unknown, pointer: string): unknown {
  * into other schema files of the extension.
  */
 function findHideSchemas(file: string): FoundHide[] {
+  return findPropertySchemas(file, 'hide');
+}
+
+/**
+ * Every schema of property `property` reachable from the root of schema file `file`, following `$ref`s, local and
+ * into other schema files of the extension.
+ */
+function findPropertySchemas(file: string, property: string): FoundHide[] {
   const found: FoundHide[] = [];
   const visited = new Set<unknown>();
   const cache = new Map<string, unknown>();
@@ -69,8 +79,9 @@ function findHideSchemas(file: string): FoundHide[] {
       walk(target, targetFile, `${targetFile}#${pointer}`);
     }
     const properties = node.properties;
-    if (isRecord(properties) && isRecord(properties.hide)) {
-      found.push({ where: `${where}/properties/hide`, schema: properties.hide });
+    const propertySchema = isRecord(properties) ? properties[property] : undefined;
+    if (isRecord(propertySchema)) {
+      found.push({ where: `${where}/properties/${property}`, schema: propertySchema });
     }
     for (const [key, value] of Object.entries(node)) {
       if (key !== '$ref') {
@@ -233,6 +244,84 @@ describe('contributed JSON schemas', () => {
         .filter((hide) => /\bFalse when (it is )?left out\./i.test(hide.text ?? ''))
         .map((hide) => `${hide.where}: ${hide.text ?? ''}`);
       assert.deepEqual(plain, [], 'a task with no hide of its own can inherit true, so "False when left out." is wrong');
+    });
+  });
+
+  describe('TB-34: filePattern inherits, as the view reads it', () => {
+    /** A path the file-level pattern matches, and one it doesn't. */
+    const MATCHING = '/ws/alpha/src/app.test.ts';
+    const OTHER = '/ws/alpha/src/app.ts';
+    /** `options.statusbar.filePattern` for `.test.ts` files, as a file, task or platform block holds it. */
+    const TEST_FILES = { options: { statusbar: { filePattern: '\\.test\\.ts$' } } };
+
+    /** Labels of the buttons for `fileLevel` with `build` pinned from the UI and `activeFilePath` open. */
+    function buttonsFor(shape: FileShape, fileLevel: Record<string, unknown>, activeFilePath: string): string[] {
+      const entry = parsedEntry(shape, fileLevel, 'build');
+      const folders = [shape.source.folderKey === WORKSPACE_FOLDER_KEY ? WORKSPACE : FOLDER_A];
+      const view = buildView(makeInput({ folders, entries: [entry], statePins: new Set([entry.id]), activeFilePath }));
+      return labels(view.buttons);
+    }
+
+    for (const shape of FILE_SHAPES) {
+      it(`TB-34: shows the button of a pinned task with no filePattern of its own only while the file-level pattern matches (${shape.name})`, () => {
+        const fileLevel = { ...TEST_FILES, tasks: [{ label: 'build' }] };
+        assert.deepEqual(buttonsFor(shape, fileLevel, MATCHING), ['build']);
+        assert.deepEqual(buttonsFor(shape, fileLevel, OTHER), []);
+      });
+
+      it(`TB-34: shows the button of a pinned task with no filePattern of its own only while the file-level platform block's pattern matches (${shape.name})`, () => {
+        const fileLevel = { linux: TEST_FILES, tasks: [{ label: 'build' }] };
+        assert.deepEqual(buttonsFor(shape, fileLevel, MATCHING), ['build']);
+        assert.deepEqual(buttonsFor(shape, fileLevel, OTHER), []);
+      });
+    }
+  });
+
+  describe('TB-34: filePattern help text matches the inheritance and the other button filters', () => {
+    /** The help text of every `filePattern` property reachable from any contributed schema. */
+    function allFilePatternHelp(): { where: string; text: string }[] {
+      const byWhere = new Map<string, string>();
+      for (const found of SCHEMA_FILES.flatMap((file) => findPropertySchemas(file, 'filePattern'))) {
+        byWhere.set(found.where, helpText(found.schema) ?? '');
+      }
+      return [...byWhere].map(([where, text]) => ({ where, text }));
+    }
+
+    /** `where: text` of the help texts that fail `test`. */
+    function failing(test: (text: string) => boolean): string[] {
+      return allFilePatternHelp()
+        .filter((help) => !test(help.text))
+        .map((help) => `${help.where}: ${help.text}`);
+    }
+
+    it('TB-34: reaches a filePattern property with help text from every schema file', () => {
+      for (const file of SCHEMA_FILES) {
+        assert.ok(findPropertySchemas(file, 'filePattern').length > 0, `${file} reaches no filePattern property`);
+      }
+      assert.deepEqual(failing((text) => text.trim() !== ''), []);
+    });
+
+    it('TB-34: the filePattern help does not say leaving it out always shows the button', () => {
+      const wrong = allFilePatternHelp()
+        .filter((help) => /\balways show/i.test(help.text) || /\b(leave|leaving|omit\w*|without) it\b[^.]*\balways\b/i.test(help.text))
+        .map((help) => `${help.where}: ${help.text}`);
+      assert.deepEqual(wrong, [], 'a task with no filePattern of its own inherits one from the file level or a platform block');
+    });
+
+    it('TB-34: the filePattern help says the pattern is inherited', () => {
+      assert.deepEqual(failing((text) => /\binherit/i.test(text)), []);
+    });
+
+    it('TB-34: the filePattern help names the file-level options as a source of the inherited pattern', () => {
+      assert.deepEqual(failing((text) => /\bfile[- ]level\b|\bthe file's\b|\bwhole file\b/i.test(text)), []);
+    });
+
+    it('TB-34: the filePattern help names the platform blocks as a source of the inherited pattern', () => {
+      assert.deepEqual(failing((text) => /\bplatform\b/i.test(text)), []);
+    });
+
+    it('TB-34: the filePattern help says the pattern narrows a button the task gets as a pinned task or with items all', () => {
+      assert.deepEqual(failing((text) => /\bpinned\b/i.test(text) && /\bitems\b/.test(text)), []);
     });
   });
 });

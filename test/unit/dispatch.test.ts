@@ -1,8 +1,8 @@
 // The task dispatcher with a fake host: which task a click runs, when it fetches, and when it cancels.
 import * as assert from 'node:assert/strict';
-import { TaskDispatcher, type DispatchHost, type HostTaskInfo } from '../../src/core/dispatch';
-import type { TaskEntry } from '../../src/model';
-import { FOLDER_A, FOLDER_B, makeEntry } from './helpers';
+import { TaskDispatcher, type DispatchContext, type DispatchHost, type HostTaskInfo } from '../../src/core/dispatch';
+import type { FolderInfo, TaskEntry, TaskFileSource } from '../../src/model';
+import { FOLDER_A, FOLDER_B, makeEntry, parse, tasksJson } from './helpers';
 
 const A = FOLDER_A.key;
 const B = FOLDER_B.key;
@@ -84,6 +84,8 @@ class FakeHost implements DispatchHost<FakeTask> {
   choose: (entry: TaskEntry, candidates: readonly FakeTask[]) => PromiseLike<FakeTask | undefined> = () => Promise.resolve(undefined);
   /** Starts a task. Defaults to success. */
   start: (task: FakeTask) => PromiseLike<unknown> = () => Promise.resolve();
+  /** The OS the host runs on, whose platform block of a task applies. TB-04 tests set it. */
+  platform: TaskFileSource['platform'] = 'linux';
 
   fetches = 0;
   readonly executed: FakeTask[] = [];
@@ -169,6 +171,11 @@ class FakeContext {
 
   folderName(key: string): string {
     return key === A ? FOLDER_A.name : key === B ? FOLDER_B.name : key;
+  }
+
+  /** The folders of the window, for a dispatcher that names folders from one list per fetch (TB-12). */
+  folders(): readonly FolderInfo[] {
+    return [FOLDER_A, FOLDER_B];
   }
 }
 
@@ -953,6 +960,189 @@ describe('dispatch: TB-04 several tasks with the same name', () => {
       });
     }
   });
+
+  // The parser keeps the first of two same-label tasks, its definition as written. VS Code runs each task with the
+  // command and args of the active OS, its platform block applied. Matching the written command alone would run the
+  // second task when the first replaces, on this OS, the command the second uses as its base.
+  describe('TB-04 the command and args the active OS runs', () => {
+    /** The entry the parser keeps (the first with its label) when the file is read on `platform`. */
+    function firstParsed(platform: TaskFileSource['platform'], ...tasks: Record<string, unknown>[]): TaskEntry {
+      const [first] = parse(tasksJson(...tasks), { platform }).entries;
+      assert.ok(first, 'the file should give an entry');
+      return first;
+    }
+
+    /** A tasks.json `build` task as the host gives it: its own id, and the command and args it runs on this OS. */
+    function hostTask(tag: string, type: string, command: string, args: string[]): FakeTask {
+      return task(tag, 'build', 'Workspace', A, { type, id: tag, command, args });
+    }
+
+    /** Runs `e` on a host for `platform` that lists `tasks` in the given order. */
+    async function runOn(platform: TaskFileSource['platform'], e: TaskEntry, tasks: FakeTask[], choose?: FakeHost['choose']): Promise<FakeHost> {
+      const { host, dispatcher } = setup([e]);
+      host.platform = platform;
+      host.tasks = tasks;
+      if (choose) {
+        host.choose = choose;
+      }
+      await dispatcher.run(e);
+      return host;
+    }
+
+    /** What a run did: how often it asked, and what ran. */
+    function outcome(host: FakeHost): { picks: number; ran: string[] } {
+      return { picks: host.picks.length, ran: tags(host.executed) };
+    }
+
+    /** The first `build`: `make all`, but `gmake all` on the OS of `platform`. */
+    const overridden = (platform: TaskFileSource['platform']) => ({ label: 'build', type: 'process', command: 'make', args: ['all'], [platform]: { command: 'gmake' } });
+    /** The second `build`: `make all` on every OS. */
+    const plain = { label: 'build', type: 'process', command: 'make', args: ['all'] };
+    /** The two `build` tasks as a linux host runs them. */
+    const hostPair = () => [hostTask('first', 'process', 'gmake', ['all']), hostTask('second', 'process', 'make', ['all'])];
+
+    it('TB-04 runs the first task when its linux block replaces the command the second task has as its base', async () => {
+      const host = await runOn('linux', firstParsed('linux', overridden('linux'), plain), hostPair());
+      assert.deepEqual(outcome(host), { picks: 0, ran: ['first'] });
+    });
+
+    it('TB-04 runs the first task when its linux block replaces the command, with the host tasks in reverse order', async () => {
+      const host = await runOn('linux', firstParsed('linux', overridden('linux'), plain), hostPair().reverse());
+      assert.deepEqual(outcome(host), { picks: 0, ran: ['first'] });
+    });
+
+    for (const platform of ['windows', 'osx', 'linux'] as const) {
+      it(`TB-04 applies the ${platform} block on ${platform}`, async () => {
+        const host = await runOn(platform, firstParsed(platform, overridden(platform), plain), hostPair().reverse());
+        assert.deepEqual(outcome(host), { picks: 0, ran: ['first'] });
+      });
+    }
+
+    it('TB-04 ignores the block of another OS', async () => {
+      // On linux the first task runs its base `make all`; the second runs `gmake all` everywhere.
+      const e = firstParsed('linux', overridden('osx'), { label: 'build', type: 'process', command: 'gmake', args: ['all'] });
+      const tasks = [hostTask('first', 'process', 'make', ['all']), hostTask('second', 'process', 'gmake', ['all'])];
+      const host = await runOn('linux', e, tasks.reverse());
+      assert.deepEqual(outcome(host), { picks: 0, ran: ['first'] });
+    });
+
+    it('TB-04 ignores an OS block that is not an object', async () => {
+      const e = firstParsed('linux', { ...plain, linux: 'gmake' }, { label: 'build', type: 'process', command: 'gmake', args: ['all'] });
+      const tasks = [hostTask('first', 'process', 'make', ['all']), hostTask('second', 'process', 'gmake', ['all'])];
+      const host = await runOn('linux', e, tasks.reverse());
+      assert.deepEqual(outcome(host), { picks: 0, ran: ['first'] });
+    });
+
+    it('TB-04 runs the first task when its linux block replaces the args the second task has', async () => {
+      const e = firstParsed(
+        'linux',
+        { label: 'build', type: 'process', command: 'node', args: ['a.js'], linux: { args: ['b.js'] } },
+        { label: 'build', type: 'process', command: 'node', args: ['a.js'] },
+      );
+      const tasks = [hostTask('first', 'process', 'node', ['b.js']), hostTask('second', 'process', 'node', ['a.js'])];
+      const host = await runOn('linux', e, tasks.reverse());
+      assert.deepEqual(outcome(host), { picks: 0, ran: ['first'] });
+    });
+
+    it('TB-04 takes the args of the OS block in place of the base args, not after them', async () => {
+      const e = firstParsed('linux', { label: 'build', type: 'process', command: 'node', args: ['a.js'], linux: { args: ['--watch'] } });
+      const tasks = [hostTask('joined', 'process', 'node', ['a.js', '--watch']), hostTask('first', 'process', 'node', ['--watch'])];
+      const host = await runOn('linux', e, tasks);
+      assert.deepEqual(outcome(host), { picks: 0, ran: ['first'] });
+    });
+
+    it('TB-04 runs the first shell task when its linux block replaces the command', async () => {
+      const e = firstParsed(
+        'linux',
+        { label: 'build', type: 'shell', command: 'make', args: ['all'], linux: { command: 'gmake' } },
+        { label: 'build', type: 'shell', command: 'make', args: ['all'] },
+      );
+      const tasks = [hostTask('first', 'shell', 'gmake', ['all']), hostTask('second', 'shell', 'make', ['all'])];
+      const host = await runOn('linux', e, tasks.reverse());
+      assert.deepEqual(outcome(host), { picks: 0, ran: ['first'] });
+    });
+
+    describe('TB-04 no same-label task runs the command of this OS', () => {
+      /** The first `build` runs `gmake all` on linux; the host has `cmake all` and `make all`, neither of which is it. */
+      const noMatch = () => ({
+        entry: firstParsed('linux', overridden('linux'), plain),
+        tasks: [hostTask('cmake', 'process', 'cmake', ['all']), hostTask('make', 'process', 'make', ['all'])],
+      });
+
+      it('TB-04 asks among the same-label tasks instead of running the one that matches the written command', async () => {
+        const { entry: e, tasks } = noMatch();
+        const host = await runOn('linux', e, tasks);
+        assert.deepEqual(
+          { picks: host.picks.length, offered: tags(host.picks[0]?.candidates ?? []).sort(), ran: tags(host.executed) },
+          { picks: 1, offered: ['cmake', 'make'], ran: [] },
+        );
+      });
+
+      it('TB-04 asks the same way with the host tasks in reverse order', async () => {
+        const { entry: e, tasks } = noMatch();
+        const host = await runOn('linux', e, tasks.reverse());
+        assert.deepEqual(
+          { picks: host.picks.length, offered: tags(host.picks[0]?.candidates ?? []).sort(), ran: tags(host.executed) },
+          { picks: 1, offered: ['cmake', 'make'], ran: [] },
+        );
+      });
+
+      it('TB-04 runs nothing and shows nothing when the user cancels that choice', async () => {
+        const { entry: e, tasks } = noMatch();
+        const host = await runOn('linux', e, tasks, () => Promise.resolve(undefined));
+        assert.deepEqual({ ran: tags(host.executed), shown: host.shown }, { ran: [], shown: [] });
+      });
+
+      it('TB-04 runs the task the user picks in that choice', async () => {
+        const { entry: e, tasks } = noMatch();
+        const host = await runOn('linux', e, tasks, (_e, candidates) => Promise.resolve(candidates.find((c) => c.tag === 'cmake')));
+        assert.deepEqual(outcome(host), { picks: 1, ran: ['cmake'] });
+      });
+    });
+
+    // The adapter gives `args: []` for a task VS Code runs with no arguments. That is evidence: such a task does not
+    // run the arguments the entry asks for, so it must not win over a task whose arguments conflict too.
+    describe('TB-04 a candidate known to run with no arguments', () => {
+      const wantsB = () => entry(A, 'build', { type: 'process', command: 'node', args: ['b.js'] });
+
+      it('TB-04 asks when one candidate runs no arguments and the other conflicting ones', async () => {
+        const tasks = [hostTask('empty', 'process', 'node', []), hostTask('other', 'process', 'node', ['a.js'])];
+        const host = await runOn('linux', wantsB(), tasks);
+        assert.deepEqual(
+          { picks: host.picks.length, offered: tags(host.picks[0]?.candidates ?? []).sort(), ran: tags(host.executed) },
+          { picks: 1, offered: ['empty', 'other'], ran: [] },
+        );
+      });
+
+      it('TB-04 asks the same way with the candidates in reverse order', async () => {
+        const tasks = [hostTask('other', 'process', 'node', ['a.js']), hostTask('empty', 'process', 'node', [])];
+        const host = await runOn('linux', wantsB(), tasks);
+        assert.deepEqual(
+          { picks: host.picks.length, offered: tags(host.picks[0]?.candidates ?? []).sort(), ran: tags(host.executed) },
+          { picks: 1, offered: ['empty', 'other'], ran: [] },
+        );
+      });
+
+      it('TB-04 runs nothing and shows nothing when the user cancels between them', async () => {
+        const tasks = [hostTask('empty', 'process', 'node', []), hostTask('other', 'process', 'node', ['a.js'])];
+        const host = await runOn('linux', wantsB(), tasks, () => Promise.resolve(undefined));
+        assert.deepEqual({ ran: tags(host.executed), shown: host.shown }, { ran: [], shown: [] });
+      });
+
+      it('TB-04 runs the candidate whose arguments match without asking', async () => {
+        const tasks = [hostTask('empty', 'process', 'node', []), hostTask('match', 'process', 'node', ['b.js'])];
+        const host = await runOn('linux', wantsB(), tasks);
+        assert.deepEqual(outcome(host), { picks: 0, ran: ['match'] });
+      });
+
+      it('TB-04 asks between shell tasks when one runs no arguments and the other conflicting ones', async () => {
+        const e = entry(A, 'build', { type: 'shell', command: 'echo', args: ['b'] });
+        const tasks = [hostTask('empty', 'shell', 'echo', []), hostTask('other', 'shell', 'echo', ['a'])];
+        const host = await runOn('linux', e, tasks);
+        assert.deepEqual(outcome(host), { picks: 1, ran: [] });
+      });
+    });
+  });
 });
 
 describe('dispatch: TB-12 matching work grows linearly', () => {
@@ -1010,5 +1200,111 @@ describe('dispatch: TB-12 matching work grows linearly', () => {
     host.tasks = [task('own', 'build', 'Workspace', A)];
     await dispatcher.run(build);
     assert.deepEqual(host.onceLines, []);
+  });
+});
+
+describe('dispatch: TB-12 naming the folders of unmatched entries grows linearly', () => {
+  /** Folder key of root `i`. */
+  const rootKey = (i: number): string => `file:///roots/r${i}`;
+  /** Display name of root `i`, unlike its key so a warning shows which one it used. */
+  const rootName = (i: number): string => `root ${i}`;
+
+  /**
+   * The loaded entries and the folder list of a window with `roots` folders. Like the services, `folders()` builds
+   * every folder descriptor anew on each call and `folderName` searches them. Each read of a descriptor's key or
+   * name is counted.
+   */
+  class FolderListContext implements DispatchContext {
+    descriptorReads = 0;
+
+    constructor(
+      private readonly list: readonly TaskEntry[],
+      private readonly roots: number,
+    ) {}
+
+    entries(): readonly TaskEntry[] {
+      return this.list;
+    }
+
+    settle(): PromiseLike<void> {
+      return Promise.resolve();
+    }
+
+    folderName(key: string): string {
+      return this.folders().find((folder) => folder.key === key)?.name ?? key;
+    }
+
+    folders(): readonly FolderInfo[] {
+      return Array.from({ length: this.roots }, (_, i) => this.descriptor(i));
+    }
+
+    private descriptor(i: number): FolderInfo {
+      const count = (): void => {
+        this.descriptorReads++;
+      };
+      return {
+        get key() {
+          count();
+          return rootKey(i);
+        },
+        get name() {
+          count();
+          return rootName(i);
+        },
+        kind: 'folder',
+      };
+    }
+  }
+
+  /** Every root has `build <i>`, which the host has, and `missing <i>`, which it lacks. Runs `build 0` once on a cold cache. */
+  async function coldRun(roots: number, extra: TaskEntry[] = []): Promise<{ host: FakeHost; context: FolderListContext }> {
+    const entries = [
+      ...Array.from({ length: roots }, (_, i) => [shellEntry(rootKey(i), `build ${i}`, 0), shellEntry(rootKey(i), `missing ${i}`, 1)]).flat(),
+      ...extra,
+    ];
+    const host = new FakeHost();
+    host.tasks = Array.from({ length: roots }, (_, i) => task(`build ${i}`, `build ${i}`, 'Workspace', rootKey(i)));
+    const context = new FolderListContext(entries, roots);
+    const first = entries[0];
+    assert.ok(first);
+    await new TaskDispatcher(host, context).run(first);
+    assert.deepEqual(tags(host.executed), ['build 0']);
+    return { host, context };
+  }
+
+  it('TB-12 reads folder descriptors about twice as often when roots and unmatched entries double together', async () => {
+    const small = await coldRun(150);
+    const large = await coldRun(300);
+    const ratio = large.context.descriptorReads / small.context.descriptorReads;
+    assert.ok(ratio < 3, `descriptor reads went from ${small.context.descriptorReads} to ${large.context.descriptorReads} (x${ratio.toFixed(2)})`);
+  });
+
+  it('TB-12 counts the same descriptor reads for the same input', async () => {
+    const first = await coldRun(150);
+    const second = await coldRun(150);
+    assert.equal(second.context.descriptorReads, first.context.descriptorReads);
+  });
+
+  it('TB-12 keeps the warning text: one line per unmatched entry, naming its folder', async () => {
+    const { host } = await coldRun(20);
+    const expected = Array.from({ length: 20 }, (_, i) => `No VS Code task matches "missing ${i}" in root ${i}`);
+    assert.deepEqual([...host.onceLines].sort(), expected.sort());
+  });
+
+  it('TB-12 names a folder the folder list does not have by its key', async () => {
+    const { host } = await coldRun(3, [shellEntry('file:///gone', 'orphan', 0)]);
+    assert.ok(host.onceLines.includes('No VS Code task matches "orphan" in file:///gone'), host.onceLines.join(' | '));
+  });
+
+  it('TB-12 names a folder with a unicode name in its warning', async () => {
+    const key = 'file:///roots/%D0%BF%D0%B0%D0%BF%D0%BA%D0%B0';
+    const host = new FakeHost();
+    const context = new FakeContext([shellEntry(key, 'сборка 🚀', 0)]);
+    context.folderName = (k) => (k === key ? 'папка 🚀' : k);
+    context.folders = () => [{ key, name: 'папка 🚀', kind: 'folder' }];
+    const lone = context.list[0];
+    assert.ok(lone);
+    await new TaskDispatcher(host, context).run(lone);
+    assert.ok(host.onceLines.includes('No VS Code task matches "сборка 🚀" in папка 🚀'), host.onceLines.join(' | '));
   });
 });

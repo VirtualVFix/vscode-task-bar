@@ -3,7 +3,7 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import { COMMANDS, STATE_KEYS } from '../../../src/constants';
-import { taskId, WORKSPACE_FOLDER_KEY } from '../../../src/model';
+import { taskId, WORKSPACE_FOLDER_KEY, type TaskView } from '../../../src/model';
 import {
   activeEditorOn,
   cursorOnLine,
@@ -64,6 +64,70 @@ describe('e2e: pins', () => {
     assert.ok(!Array.isArray(pins) || !pins.includes(id), `${STATE_KEYS.pins} should no longer contain ${id}`);
     assert.ok(!viewButtonIds(view).includes(id), 'the view should drop the button');
     assert.ok(!uiButtonIds(ui).includes(id), 'the status bar should drop the button');
+  });
+
+  describe('a pin tag added, then removed, on a task already pinned from the UI (TB-35)', () => {
+    const alphaFile = () => tasksJsonUri(folderNamed('alpha'));
+    const NOTE = 'neighbor note';
+    let original: string | undefined;
+
+    // Runs before the shared hooks' refresh, so the next test reads the fixture file again.
+    afterEach(async () => {
+      if (original !== undefined) {
+        await vscode.workspace.fs.writeFile(alphaFile(), new TextEncoder().encode(original));
+        original = undefined;
+      }
+    });
+
+    /** Saves `text` as alpha's tasks.json, the way an agent's edit lands on disk. */
+    async function save(text: string): Promise<void> {
+      await vscode.workspace.fs.writeFile(alphaFile(), new TextEncoder().encode(text));
+    }
+
+    /** `text` with `tags` as comment lines right above the task object labeled `label`. */
+    function withTagsAbove(text: string, label: string, tags: readonly string[]): string {
+      const lines = text.split('\n');
+      const objectLine = lines.findIndex((line) => line.includes(`"label": "${label}"`)) - 1;
+      assert.ok(objectLine >= 0, `alpha tasks.json should have a task labeled ${label}`);
+      const indent = /^[ \t]*/.exec(lines[objectLine] ?? '')?.[0] ?? '';
+      lines.splice(objectLine, 0, ...tags.map((tag) => `${indent}// ${tag}`));
+      return lines.join('\n');
+    }
+
+    /**
+     * Pins alpha `test` from the UI, gives it a `@tasks.detail` tag, then saves a `@tasks.pin` tag below that one and
+     * saves the file again without just the pin tag. Resolves with the view once the comment pin is gone.
+     */
+    async function addThenRemovePinTag(): Promise<TaskView> {
+      const { services } = e2e().extension;
+      const id = alphaId('test');
+      await vscode.commands.executeCommand(COMMANDS.pinItem, id);
+      await waitForView(services, (v) => viewItem(v, id)?.pinSource === 'state', 'alpha test should be pinned from the UI');
+      original = await readFileText(alphaFile());
+      const withNote = withTagsAbove(original, 'test', [`@tasks.detail=${NOTE}`]);
+      await save(withNote);
+      await waitForView(services, (v) => viewItem(v, id)?.detail === NOTE, 'alpha test should get the detail tag');
+      await save(withTagsAbove(original, 'test', [`@tasks.detail=${NOTE}`, '@tasks.pin']));
+      await waitForView(services, (v) => viewItem(v, id)?.pinSource === 'comment', 'the pin tag should pin alpha test by its comment');
+      await save(withNote);
+      return waitForView(services, (v) => viewItem(v, id)?.pinSource !== 'comment', 'removing the pin tag should end the comment pin');
+    }
+
+    it('TB-35: the UI pin is effective again once the file without the added pin tag is saved', async () => {
+      const { ui, memento } = e2e().extension;
+      const id = alphaId('test');
+      const view = await addThenRemovePinTag();
+      assert.equal(viewItem(view, id)?.pinned, true, 'alpha test should stay pinned');
+      assert.equal(viewItem(view, id)?.pinSource, 'state', 'by its UI pin');
+      const pins = storedPins(memento);
+      assert.ok(Array.isArray(pins) && pins.includes(id), `${STATE_KEYS.pins} should still contain ${id}`);
+      assert.ok(uiButtonIds(ui).includes(id), 'the button should stay');
+    });
+
+    it('TB-35: removing just the pin tag keeps the neighboring tag of the task', async () => {
+      const view = await addThenRemovePinTag();
+      assert.equal(viewItem(view, alphaId('test'))?.detail, NOTE);
+    });
   });
 
   it('shows the comment pin names "all tests" and "ws hello" on the QuickPick rows', async () => {

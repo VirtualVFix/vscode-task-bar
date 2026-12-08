@@ -7,6 +7,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { parseTaskFile } from '../../src/core/parse';
+import { buildView } from '../../src/core/view';
+import { makeInput, parse as parseTasks, tasksJson } from './helpers';
 import type { ParseResult, ParseWarning, TaskFileSource } from '../../src/model';
 import { bannedWords, docCodeBlocks, docHeadings, emDashLines, otherProducts, proseBlocks, readDoc, repoRoot, sectionText, sentences } from './docText';
 
@@ -572,6 +574,70 @@ describe('README (README.md)', () => {
         (block) => block.includes('filePattern') && /extension host/i.test(block) && /\b(stall|block|freez|hang|slow)\w*/i.test(block),
       );
       assert.ok(items.length > 0, 'Limits has no item about a slow filePattern stalling the extension host');
+    });
+  });
+
+  describe('icon colors (TB-33)', () => {
+    /** Sentences about icon colors that limit them to buttons. */
+    const BUTTONS_ONLY = /\bbuttons? only\b|\bonly (on|in) (the )?buttons?\b|\bonly (the )?buttons?\b/i;
+
+    it('TB-33: never says icon colors show on buttons only', () => {
+      const wrong = sentences(readme()).filter((s) => /\bcolou?rs?\b/i.test(s) && /\bicons?\b/i.test(s) && BUTTONS_ONLY.test(s));
+      assert.deepEqual(wrong, [], 'Tasks view rows draw the icon color too');
+    });
+
+    it('TB-33: the Colors section says icon colors show on the buttons and on the Tasks view rows', () => {
+      const found = sentences(sectionText(readme(), 'Colors')).filter(
+        (s) => /\bicon\b/i.test(s) && /\bcolou?rs?\b/i.test(s) && /\bbuttons?\b/i.test(s) && /\bTasks view\b/i.test(s),
+      );
+      assert.ok(found.length > 0, 'the Colors section does not name both surfaces that draw icon colors');
+    });
+  });
+
+  describe('invalid filePattern warnings and inheritance (TB-34)', () => {
+    /** The view of one unpinned task with an invalid pattern, for `items`. */
+    function invalidPatternView(items: 'pinned' | 'all'): string[] {
+      const result = parseTasks(tasksJson({ label: 'odd', type: 'shell', command: 'make', options: { statusbar: { filePattern: '(' } } }));
+      return buildView(makeInput({ entries: result.entries, activeFilePath: '/ws/alpha/a.ts', settings: { statusBarItems: items } })).warnings;
+    }
+
+    /** The README's section on buttons that follow the active file. */
+    function filePatternSection(): string {
+      return sectionText(readme(), 'Buttons that follow the active file');
+    }
+
+    it('TB-34: with items pinned, an unpinned task\'s invalid pattern writes no warning', () => {
+      assert.deepEqual(invalidPatternView('pinned'), []);
+    });
+
+    it('TB-34: with items all, an unpinned task\'s invalid pattern writes a warning', () => {
+      const warnings = invalidPatternView('all');
+      assert.equal(warnings.length, 1, JSON.stringify(warnings));
+      assert.match(warnings[0] ?? '', /filePattern/);
+    });
+
+    it('TB-34: never says an unpinned task\'s invalid pattern logs nothing without naming the pinned mode', () => {
+      const unqualified = sentences(filePatternSection()).filter(
+        (s) =>
+          /\bunpinned\b/i.test(s) &&
+          /\b(logs? nothing|no warning|nothing is logged|isn'?t checked|is not checked|never warns?)\b/i.test(s) &&
+          !/`(taskBar\.statusBar\.items:?\s*)?pinned`|`items: pinned`|\bby default\b|\bthe default\b/i.test(s),
+      );
+      assert.deepEqual(unqualified, [], 'with `items: all` an unpinned task gets a button, so its invalid pattern is checked and warns');
+    });
+
+    it('TB-34: says an invalid pattern warns for every task that could get a button, naming items all', () => {
+      const found = sentences(filePatternSection()).filter(
+        (s) => /\b(invalid|bad)\b/i.test(s) && /\bwarn/i.test(s) && /`(taskBar\.statusBar\.)?items:?\s*all`|`all`/.test(s),
+      );
+      assert.ok(found.length > 0, 'the section does not tie the invalid-pattern warning to `items: all`');
+    });
+
+    it('TB-34: says a task with no filePattern of its own takes the file-level or platform pattern', () => {
+      const found = sentences(filePatternSection()).filter(
+        (s) => /\b(file[- ]level|platform)\b/i.test(s) && /\b(inherit\w*|takes?|uses?|comes? from)\b/i.test(s),
+      );
+      assert.ok(found.length > 0, 'the section does not say the pattern is inherited from the file level or a platform block');
     });
   });
 

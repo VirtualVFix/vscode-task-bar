@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
-import { buildView } from '../../src/core/view';
-import { DEFAULT_SETTINGS, WORKSPACE_FOLDER_KEY, type Settings, type SortMode, type ViewInput, type TaskEntry, type TaskGroup, type TaskItem, type TaskView } from '../../src/model';
+import { buildView, unpinCandidates } from '../../src/core/view';
+import { DEFAULT_SETTINGS, emptyView, WORKSPACE_FOLDER_KEY, type FolderInfo, type Settings, type SortMode, type ViewInput, type TaskEntry, type TaskGroup, type TaskItem, type TaskView } from '../../src/model';
 import { defined, FOLDER_A, FOLDER_B, labels, makeEntries, makeEntry, makeInput, names, WORKSPACE, type EntryExtra, type InputOverrides } from './helpers';
 
 const A = FOLDER_A.key;
@@ -1044,5 +1044,159 @@ describe('buildView', () => {
     it('treats a negative limit as 0', () => {
       assert.deepEqual(buildView(makeInput({ entries, settings: { statusBarLimit: -1 } })).buttons, []);
     });
+  });
+});
+
+// Under current-folder scope the status bar keeps the pins of other folders. Unpin Task must offer them too, or a
+// visible button could only be unpinned after switching folders.
+describe('TB-32 unpin candidates (unpinCandidates)', () => {
+  /** Each candidate as `[task id, folder key, folder name]`, in order. */
+  function described(view: TaskView): [string, string, string][] {
+    return unpinCandidates(view).map((candidate) => [candidate.task.entry.id, candidate.folder.key, candidate.folder.name]);
+  }
+
+  /** The two-folder case of the buttons tests: alpha `a` pinned from the UI, beta current, current scope. */
+  function twoFolderCase(overrides: InputOverrides = {}): TaskView {
+    return buildView(
+      makeInput({
+        folders: [FOLDER_A, FOLDER_B],
+        entries: [makeEntry(A, 'a', 0), makeEntry(B, 'b', 0)],
+        statePins: new Set([`${A}|a`]),
+        currentFolderKey: B,
+        ...overrides,
+        settings: { scope: 'current', ...overrides.settings },
+      }),
+    );
+  }
+
+  it('TB-32 offers the visible pin of another folder under current scope, with that folder', () => {
+    const view = twoFolderCase();
+    assert.deepEqual(labels(view.buttons), ['a'], 'precondition: the pin of alpha is a button');
+    assert.deepEqual(described(view), [[`${A}|a`, A, 'alpha']]);
+  });
+
+  it('TB-32 offers the pins of the scope first, then the visible pins of other folders in button order', () => {
+    const view = buildView(
+      makeInput({
+        folders: [FOLDER_A, FOLDER_B, WORKSPACE],
+        entries: [makeEntry(A, 'a1', 0), pinned(makeEntry(A, 'a2', 1)), pinned(makeEntry(B, 'b', 0)), pinned(makeEntry(WORKSPACE_FOLDER_KEY, 'w', 0))],
+        statePins: new Set([`${A}|a1`]),
+        currentFolderKey: B,
+        settings: { scope: 'current' },
+      }),
+    );
+    assert.deepEqual(
+      unpinCandidates(view).map((candidate) => [candidate.task.entry.id, candidate.folder.key]),
+      [
+        [`${B}|b`, B],
+        [`${WORKSPACE_FOLDER_KEY}|w`, WORKSPACE_FOLDER_KEY],
+        [`${A}|a1`, A],
+        [`${A}|a2`, A],
+      ],
+    );
+  });
+
+  it('TB-32 offers the visible pins of every folder when no folder is current', () => {
+    const view = buildView(
+      makeInput({
+        folders: [FOLDER_A, FOLDER_B],
+        entries: [pinned(makeEntry(A, 'a', 0)), pinned(makeEntry(B, 'b', 0))],
+        settings: { scope: 'current' },
+      }),
+    );
+    assert.deepEqual(described(view), [
+      [`${A}|a`, A, 'alpha'],
+      [`${B}|b`, B, 'beta'],
+    ]);
+  });
+
+  it('TB-32 offers the pinned tasks of every group under all scope, as before', () => {
+    const view = buildView(
+      makeInput({
+        folders: [FOLDER_A, FOLDER_B],
+        entries: [pinned(makeEntry(A, 'a', 0)), makeEntry(A, 'a-free', 1), makeEntry(B, 'b', 0)],
+        statePins: new Set([`${B}|b`]),
+      }),
+    );
+    const fromGroups = view.groups.flatMap((group) => group.pinned.map((item): [string, string, string] => [item.entry.id, group.folder.key, group.folder.name]));
+    assert.deepEqual(described(view), fromGroups);
+  });
+
+  it('TB-32 lists a pin of the scope once although it is also a button', () => {
+    const view = twoFolderCase({ statePins: new Set([`${A}|a`, `${B}|b`]) });
+    assert.deepEqual(labels(view.buttons), ['a', 'b'], 'precondition: both pins are buttons');
+    assert.deepEqual(
+      unpinCandidates(view).map((candidate) => candidate.task.entry.id),
+      [`${B}|b`, `${A}|a`],
+    );
+  });
+
+  it('TB-32 leaves out a pin of another folder whose button a filePattern hides', () => {
+    const view = twoFolderCase({
+      entries: [makeEntry(A, 'a', 0, { statusBar: { filePattern: 'nomatch' } }), makeEntry(B, 'b', 0)],
+      activeFilePath: '/ws/beta/src/main.ts',
+    });
+    assert.deepEqual(view.buttons, [], 'precondition: the pin of alpha has no button');
+    assert.deepEqual(unpinCandidates(view), []);
+  });
+
+  it('TB-32 leaves out a pin of another folder that statusBarLimit keeps off the status bar', () => {
+    const view = twoFolderCase({ statePins: new Set([`${A}|a`, `${A}|a2`]), entries: [makeEntry(A, 'a', 0), makeEntry(A, 'a2', 1), makeEntry(B, 'b', 0)], settings: { statusBarLimit: 1 } });
+    assert.deepEqual(labels(view.buttons), ['a'], 'precondition: only the first pin is a button');
+    assert.deepEqual(
+      unpinCandidates(view).map((candidate) => candidate.task.entry.id),
+      [`${A}|a`],
+    );
+  });
+
+  it('TB-32 still offers a pin of the scope whose button a filePattern hides', () => {
+    const view = twoFolderCase({
+      entries: [makeEntry(A, 'a', 0), makeEntry(B, 'b', 0, { statusBar: { filePattern: 'nomatch' } })],
+      statePins: new Set([`${B}|b`]),
+      activeFilePath: '/ws/beta/src/main.ts',
+    });
+    assert.deepEqual(view.buttons, [], 'precondition: the pin of beta has no button');
+    assert.deepEqual(described(view), [[`${B}|b`, B, 'beta']]);
+  });
+
+  it('TB-32 leaves out unpinned tasks, even those with a button under statusBar.items all', () => {
+    const view = twoFolderCase({ settings: { statusBarItems: 'all' } });
+    assert.deepEqual(labels(view.buttons).sort(), ['a', 'b'], 'precondition: beta b is an unpinned button');
+    assert.deepEqual(
+      unpinCandidates(view).map((candidate) => candidate.task.entry.id),
+      [`${A}|a`],
+    );
+  });
+
+  it('TB-32 leaves out a hidden pinned task of another folder', () => {
+    const view = twoFolderCase({ entries: [makeEntry(A, 'a', 0, { hidden: true }), makeEntry(B, 'b', 0)] });
+    assert.deepEqual(unpinCandidates(view), []);
+  });
+
+  it('TB-32 keeps the comment pin source of a pin of another folder', () => {
+    const view = twoFolderCase({ entries: [pinned(makeEntry(A, 'a', 0)), makeEntry(B, 'b', 0)], statePins: new Set<string>() });
+    const [candidate] = unpinCandidates(view);
+    assert.equal(candidate?.task.pinSource, 'comment');
+  });
+
+  it('TB-32 gives a pin of another folder the item its button shows', () => {
+    const view = twoFolderCase({ running: new Set([`${A}|a`]) });
+    const [candidate] = unpinCandidates(view);
+    assert.ok(candidate);
+    assert.deepEqual(defined(candidate.task), defined(view.buttons[0]));
+  });
+
+  it('TB-32 keeps a unicode folder name for a pin of another folder', () => {
+    const named: FolderInfo = { ...FOLDER_A, name: 'проект 🚀' };
+    const view = twoFolderCase({ folders: [named, FOLDER_B] });
+    assert.deepEqual(described(view), [[`${A}|a`, A, 'проект 🚀']]);
+  });
+
+  it('TB-32 offers nothing when nothing is pinned', () => {
+    assert.deepEqual(unpinCandidates(twoFolderCase({ statePins: new Set<string>() })), []);
+  });
+
+  it('TB-32 offers nothing for the empty view shown before the first load', () => {
+    assert.deepEqual(unpinCandidates(emptyView()), []);
   });
 });

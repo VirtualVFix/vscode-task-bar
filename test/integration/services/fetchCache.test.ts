@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import type { TaskBarServices } from '../../../src/contracts';
 import { taskId, type TaskEntry } from '../../../src/model';
-import { alpha, beta, CHANGE_TIMEOUT_MS, fakeTask, Harness, keyOf, readText, sleep, tasksJsonUri, waitFor } from './helpers';
+import { alpha, beta, CHANGE_TIMEOUT_MS, fakeTask, Harness, keyOf, ReadFileStub, readText, sleep, tasksJsonUri, waitFor } from './helpers';
 
 describe('services: fetchTasks cache', () => {
   let harness: Harness;
@@ -139,6 +139,104 @@ describe('services: fetchTasks cache', () => {
     resolveFirst([fakeTask('build', 'Workspace', alpha()), lint]);
     await lintRun;
     assert.deepEqual(executed, [lint]);
+  });
+
+  describe('TB-03: a task file change observed before the click', () => {
+    /** Makes every fetchTasks call return `tasks` at once. */
+    function stubFetch(tasks: readonly vscode.Task[]): void {
+      harness.stubs.replace(vscode.tasks, 'fetchTasks', (_filter?: vscode.TaskFilter) => {
+        fetches++;
+        return Promise.resolve([...tasks]);
+      });
+    }
+
+    /**
+     * Holds reads of alpha's tasks.json, writes `edit(current text)` to it and resolves once the reload the change
+     * starts is held at its read. The watcher has fired by then, so the services have observed the change.
+     */
+    async function holdReloadOfAlpha(edit: (text: string) => string): Promise<{ release: () => void }> {
+      const uri = tasksJsonUri(alpha());
+      const original = await readText(uri.fsPath);
+      const edited = edit(original);
+      assert.notEqual(edited, original, 'the edit should change alpha tasks.json');
+      const reads = new ReadFileStub(harness.stubs);
+      reads.hold(uri);
+      await harness.files.write(uri.fsPath, edited);
+      await waitFor(() => reads.readsOf(uri) > 0, CHANGE_TIMEOUT_MS, 'the change should start a held reload of alpha tasks.json');
+      // Every watcher gets the same event; this margin lets ours mark the file and start its own held read too.
+      await sleep(300);
+      return { release: () => reads.release(uri) };
+    }
+
+    /** Clicks `entry` while the reload is held, lets the reload go on a moment later and waits for the run. */
+    async function clickDuringHeldReload(services: TaskBarServices, entry: TaskEntry, reload: { release: () => void }): Promise<void> {
+      const run = services.run(entry);
+      await sleep(100);
+      reload.release();
+      await run;
+    }
+
+    const hideBuild = (text: string) => text.replace('"label": "build",', '"label": "build", "hide": true,');
+    const renameBuild = (text: string) => text.replace('"label": "build",', '"label": "build renamed",');
+    const makeBuildAProcess = (text: string) => text.replace(/("label": "build",\s*"type": )"shell"/, '$1"process"');
+
+    it('TB-03: a hidden entry observed before the click is not run', async () => {
+      stubFetch([fakeTask('build', 'Workspace', alpha())]);
+      const { services, entry } = await loaded();
+      const reload = await holdReloadOfAlpha(hideBuild);
+      await clickDuringHeldReload(services, entry, reload);
+      assert.deepEqual(executed, [], 'a task hidden in its task file before the click should not run');
+    });
+
+    it('TB-03: tells the user why a task hidden before the click did not run', async () => {
+      stubFetch([fakeTask('build', 'Workspace', alpha())]);
+      const { services, entry } = await loaded();
+      const reload = await holdReloadOfAlpha(hideBuild);
+      await clickDuringHeldReload(services, entry, reload);
+      const messages = harness.window.warningMessages;
+      assert.ok(
+        messages.some((message) => message.includes('build')),
+        `a message should name the task that did not run: ${JSON.stringify(messages)}`,
+      );
+    });
+
+    it('TB-03: an entry removed from its task file before the click is not run', async () => {
+      stubFetch([fakeTask('build', 'Workspace', alpha())]);
+      const { services, entry } = await loaded();
+      const reload = await holdReloadOfAlpha(renameBuild);
+      await clickDuringHeldReload(services, entry, reload);
+      assert.deepEqual(executed, [], 'a task gone from its task file before the click should not run');
+    });
+
+    it('TB-03: an edit observed before the click runs the current definition', async () => {
+      const shellBuild = fakeTask('build', 'Workspace', alpha());
+      const processBuild = new vscode.Task({ type: 'process' }, alpha(), 'build', 'Workspace', new vscode.ProcessExecution('node'), []);
+      stubFetch([shellBuild, processBuild]);
+      const { services, entry } = await loaded();
+      assert.equal(entry.type, 'shell', 'the clicked row should still have the old type');
+      const reload = await holdReloadOfAlpha(makeBuildAProcess);
+      await clickDuringHeldReload(services, entry, reload);
+      assert.deepEqual(executed, [processBuild], 'the run should use the task as the file defines it now');
+    });
+
+    it('TB-03: a task of a folder the change does not touch runs without waiting for the reload', async () => {
+      const lint = fakeTask('lint', 'Workspace', beta());
+      stubFetch([fakeTask('build', 'Workspace', alpha()), lint]);
+      const { services } = await loaded();
+      const lintEntry = harness.core.entry(taskId(keyOf(beta()), 'lint'));
+      assert.ok(lintEntry, 'the view input should have beta lint');
+      const reload = await holdReloadOfAlpha((text) => `${text}\n`);
+      try {
+        const outcome = await Promise.race([
+          services.run(lintEntry).then(() => 'ran' as const),
+          sleep(2000).then(() => 'still waiting' as const),
+        ]);
+        assert.equal(outcome, 'ran', 'beta lint should run while the alpha reload is still held');
+        assert.deepEqual(executed, [lint]);
+      } finally {
+        reload.release();
+      }
+    });
   });
 
   it('shares one fetchTasks call between two runs on a cold cache', async () => {
