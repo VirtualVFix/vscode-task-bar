@@ -6,7 +6,7 @@ import { parseTaskFile } from '../../../src/core/parse';
 import { buildView } from '../../../src/core/view';
 import { taskId, type TaskView } from '../../../src/model';
 import { buildPickItems, TaskList, type RowAction, type RowButton, type TaskPickItem } from '../../../src/ui/quickPick';
-import { alpha, closeAllEditors, Harness, keyOf, ReadFileStub, readText, tasksJsonUri } from '../services/helpers';
+import { alpha, closeAllEditors, Harness, InfoMessageStub, keyOf, ReadFileStub, readText, tasksJsonUri } from '../services/helpers';
 import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view } from './builders';
 import { FAKE_FAILURE, FakeServices, type FakeServicesOptions } from './fakeServices';
 import { closeQuickOpen, delay, stubExecuteCommand, waitFor, type ExecuteCommandStub } from './helpers';
@@ -625,6 +625,108 @@ describe('ui quick pick', () => {
           },
           `the cursor should be on the pin comment at line ${comment.line + 1}`,
           timeoutMs,
+        );
+      });
+    });
+
+    describe('the Go to Definition button while the reload of a saved change is still pending (real services)', function () {
+      this.timeout(30000);
+      /** Section A's real parser and view builder, so the rows come out as in the extension. */
+      const realCore: CoreFunctions = { parseTaskFile, buildView };
+      const timeoutMs = 5000;
+      const alphaBuildId = (): string => taskId(keyOf(alpha()), 'build');
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        // The task file is closed, so no unsaved editor text can hand over the new position.
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      /** Where `"label": "build"` starts in `text`. */
+      function buildLabel(text: string): vscode.Position {
+        const lines = text.split('\n');
+        const needle = '"label": "build"';
+        const line = lines.findIndex((candidate) => candidate.includes(needle));
+        assert.ok(line >= 0, 'alpha tasks.json should have a task labeled build');
+        return new vscode.Position(line, (lines[line] ?? '').indexOf(needle));
+      }
+
+      /** Alpha's tasks.json with a plain comment line right below `"tasks": [`, which moves every task one line down. */
+      function withLineAboveTheTasks(text: string): string {
+        const lines = text.split('\n');
+        const arrayLine = lines.findIndex((line) => line.includes('"tasks": ['));
+        assert.ok(arrayLine >= 0, 'alpha tasks.json should have a tasks array');
+        lines.splice(arrayLine + 1, 0, '    // A note that moves every task one line down.');
+        return lines.join('\n');
+      }
+
+      /** Alpha's tasks.json with `build` renamed, so no task has its id. */
+      function withBuildRenamed(text: string): string {
+        assert.ok(text.includes('"label": "build"'), 'alpha tasks.json should have a task labeled build');
+        return text.replace('"label": "build"', '"label": "build renamed"');
+      }
+
+      /**
+       * Real services with the list open on them. `edit` is saved to alpha's tasks.json, then the Go to Definition
+       * button of alpha `build`'s row, built before the save, is pressed after the watcher fired but before the reload
+       * that reads the change publishes. Resolves with the file, the text saved and the information messages.
+       */
+      async function pressGoToDefinitionDuringPendingReload(
+        edit: (text: string) => string,
+      ): Promise<{ file: vscode.Uri; saved: string; info: InfoMessageStub }> {
+        const { services } = harness.start(harness.memento, realCore);
+        await services.ready;
+        const opened = new TaskList(services);
+        list = opened;
+        opened.show();
+        const quickPick = opened.quickPick;
+        assert.ok(quickPick, 'the list should be open');
+        const row = rowFor(quickPick.items, alphaBuildId());
+        const button = buttonFor(row, 'goToDefinition');
+
+        const file = tasksJsonUri(alpha());
+        const saved = edit(await readText(file.fsPath));
+        const info = new InfoMessageStub(harness.stubs);
+        const reads = new ReadFileStub(harness.stubs);
+        reads.hold(file);
+        await harness.files.write(file.fsPath, saved);
+        await waitFor(() => reads.readsOf(file) > 0, 'the change should start a held reload of alpha tasks.json', timeoutMs);
+        // Every watcher gets the same event; this margin lets the services under test start their own held read too.
+        await delay(300);
+        const pending = opened.triggerButton(row, button);
+        await delay(100);
+        reads.release(file);
+        await pending;
+        return { file, saved, info };
+      }
+
+      it('TB-10: the Go to Definition button pressed during a pending reload puts the cursor on the line the task label moved to', async () => {
+        const { file, saved } = await pressGoToDefinitionDuringPendingReload(withLineAboveTheTasks);
+        const label = buildLabel(saved);
+        await waitFor(
+          () => {
+            const editor = vscode.window.activeTextEditor;
+            return editor !== undefined && editor.document.uri.fsPath === file.fsPath && editor.selection.active.isEqual(label);
+          },
+          `the cursor should be on the label of build at line ${label.line + 1}`,
+          timeoutMs,
+        );
+      });
+
+      it('TB-10: the Go to Definition button pressed during a pending reload of a task renamed away names the task and opens no editor', async () => {
+        const { file, info } = await pressGoToDefinitionDuringPendingReload(withBuildRenamed);
+        await delay(200);
+        const shown = vscode.window.visibleTextEditors.map((editor) => editor.document.uri.fsPath);
+        assert.ok(!shown.includes(file.fsPath), `nothing should open ${file.fsPath}: ${JSON.stringify(shown)}`);
+        assert.equal(info.messages.length, 1, `one information message should say the task is gone: ${JSON.stringify(info.messages)}`);
+        assert.ok(
+          info.messages[0]?.startsWith(`Can't go to the definition of "build"`),
+          `the message should name the task: ${info.messages[0] ?? ''}`,
         );
       });
     });

@@ -7,7 +7,7 @@ import { buildView } from '../../../src/core/view';
 import { emptyView, taskId, type TaskItem, type TaskView } from '../../../src/model';
 import { createCommandHandlers, resolveTaskArg, type CommandHandler } from '../../../src/ui/commands';
 import { TaskList, type TaskPickItem } from '../../../src/ui/quickPick';
-import { alpha, beta, closeAllEditors, Harness, keyOf, ReadFileStub, readText, tasksJsonUri } from '../services/helpers';
+import { alpha, beta, closeAllEditors, Harness, InfoMessageStub, keyOf, ReadFileStub, readText, tasksJsonUri } from '../services/helpers';
 import { ALPHA, BETA, group, item, pinnedItem, view } from './builders';
 import { FakeServices, type EntryMethod, type FakeServicesOptions } from './fakeServices';
 import {
@@ -140,16 +140,39 @@ async function holdReloadAfterWrite(harness: Harness, file: vscode.Uri, text: st
   return { release: () => reads.release(file) };
 }
 
-/** Waits until the active editor shows `file` with the cursor at `at`. */
-async function cursorAt(file: vscode.Uri, at: vscode.Position): Promise<void> {
+/** Waits until the active editor shows `file` with the cursor at `at`, which is on `what`. */
+async function cursorAt(file: vscode.Uri, at: vscode.Position, what = 'the pin comment'): Promise<void> {
   await waitFor(
     () => {
       const editor = vscode.window.activeTextEditor;
       return editor !== undefined && editor.document.uri.fsPath === file.fsPath && editor.selection.active.isEqual(at);
     },
-    `the cursor should be on the pin comment at line ${at.line + 1}, column ${at.character + 1}`,
+    `the cursor should be on ${what} at line ${at.line + 1}, column ${at.character + 1}`,
     REAL_TIMEOUT_MS,
   );
+}
+
+/** Where `"label": "<label>"` starts in `text`. */
+function labelAt(text: string, label: string): vscode.Position {
+  const lines = text.split('\n');
+  const needle = `"label": "${label}"`;
+  const line = lines.findIndex((candidate) => candidate.includes(needle));
+  assert.ok(line >= 0, `the task file should have a task labeled ${label}`);
+  return new vscode.Position(line, (lines[line] ?? '').indexOf(needle));
+}
+
+/** `text` with the task labeled `label` renamed, so no task has its id. */
+function withRenamed(text: string, label: string): string {
+  const needle = `"label": "${label}"`;
+  assert.ok(text.includes(needle), `the task file should have a task labeled ${label}`);
+  return text.replace(needle, `"label": "${label} renamed"`);
+}
+
+/** Fails when an editor shows `file`: nothing should have opened it. */
+async function assertFileNotOpened(file: vscode.Uri): Promise<void> {
+  await delay(200);
+  const shown = vscode.window.visibleTextEditors.map((editor) => editor.document.uri.fsPath);
+  assert.ok(!shown.includes(file.fsPath), `nothing should open ${file.fsPath}: ${JSON.stringify(shown)}`);
 }
 
 describe('ui commands', () => {
@@ -326,6 +349,75 @@ describe('ui commands', () => {
       await handler(handlersFor(), COMMANDS.goToDefinition)({ id: test.entry.id });
       assert.equal(fake.actionCalls.length, 0);
       assert.ok(fake.log.warnings.length > 0, 'expected a warning');
+    });
+  });
+
+  describe('navigation while the reload of a saved change is still pending (real services)', function () {
+    this.timeout(30000);
+    let harness: Harness;
+
+    beforeEach(async () => {
+      harness = new Harness();
+      // The task file is closed, so no unsaved editor text can hand over the new position.
+      await closeAllEditors();
+    });
+
+    afterEach(async () => {
+      await harness.teardown();
+    });
+
+    /**
+     * Real services after their first load. `edit` of alpha's tasks.json is saved, and `navigate` runs after the
+     * watcher fired but before the reload that reads the change publishes. Resolves with the file, the text saved and
+     * the information messages once `navigate` is done.
+     */
+    async function navigateDuringPendingReload(
+      edit: (text: string) => string,
+      navigate: (handlers: Record<string, CommandHandler>) => Promise<void>,
+    ): Promise<{ file: vscode.Uri; saved: string; info: InfoMessageStub }> {
+      const services = await startRealServices(harness, []);
+      list = new TaskList(services);
+      const handlers = createCommandHandlers({ services, list });
+      const file = tasksJsonUri(alpha());
+      const before = labelAt(await readText(file.fsPath), 'build');
+      const saved = edit(await readText(file.fsPath));
+      const info = new InfoMessageStub(harness.stubs);
+      const reload = await holdReloadAfterWrite(harness, file, saved);
+      assert.deepEqual(
+        services.findEntry(alphaBuildId())?.labelPosition,
+        { line: before.line, character: before.character },
+        'the entries with the change should not be loaded yet',
+      );
+      const pending = navigate(handlers);
+      await delay(100);
+      reload.release();
+      await pending;
+      return { file, saved, info };
+    }
+
+    const goToBuild = (handlers: Record<string, CommandHandler>): Promise<void> => handler(handlers, COMMANDS.goToDefinition)(alphaBuildId());
+    const revealBuildPinComment = (handlers: Record<string, CommandHandler>): Promise<void> =>
+      handler(handlers, COMMANDS.revealPinComment)(alphaBuildId());
+
+    it('TB-10: taskBar.goToDefinition during a pending reload puts the cursor on the line the task label moved to', async () => {
+      const { file, saved } = await navigateDuringPendingReload((text) => withPinCommentMovedDown(text, 'build').text, goToBuild);
+      await cursorAt(file, labelAt(saved, 'build'), 'the label of build');
+    });
+
+    it('TB-10: taskBar.goToDefinition during a pending reload of a task renamed away names the task and opens no editor', async () => {
+      const { file, info } = await navigateDuringPendingReload((text) => withRenamed(text, 'build'), goToBuild);
+      await assertFileNotOpened(file);
+      assert.equal(info.messages.length, 1, `one information message should say the task is gone: ${JSON.stringify(info.messages)}`);
+      assert.ok(
+        info.messages[0]?.startsWith(`Can't go to the definition of "build"`),
+        `the message should name the task: ${info.messages[0] ?? ''}`,
+      );
+    });
+
+    it('TB-10: taskBar.revealPinComment during a pending reload opens a moved pin comment at its current place', async () => {
+      const { file, saved } = await navigateDuringPendingReload((text) => withPinCommentMovedDown(text, 'build').text, revealBuildPinComment);
+      const { line, indent } = pinCommentLineAbove(saved.split('\n'), 'build');
+      await cursorAt(file, new vscode.Position(line, indent.length));
     });
   });
 
