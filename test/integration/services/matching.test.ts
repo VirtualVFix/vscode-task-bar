@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import { parseTaskFile } from '../../../src/core/parse';
 import { taskId, WORKSPACE_FOLDER_KEY, type TaskEntry } from '../../../src/model';
-import { alpha, beta, CHANGE_TIMEOUT_MS, fakeTask, Harness, keyOf, readText, tasksJsonUri, waitFor } from './helpers';
+import { alpha, beta, CHANGE_TIMEOUT_MS, fakeTask, Harness, keyOf, readText, sleep, tasksJsonUri, waitFor } from './helpers';
 
 describe('services: running and matching tasks', () => {
   let harness: Harness;
@@ -377,8 +377,25 @@ describe('services: running and matching tasks', () => {
     assert.deepEqual(executed, [hello]);
   });
 
+  /**
+   * Waits until VS Code itself lists alpha build from tasks.json. A test before this one may have restored the file,
+   * and VS Code reads it again on its own schedule; a run before that finds no task to start.
+   */
+  async function waitForFixtureBuild(): Promise<void> {
+    const deadline = Date.now() + CHANGE_TIMEOUT_MS;
+    for (;;) {
+      const tasks = await vscode.tasks.fetchTasks();
+      if (tasks.some((t) => t.name === 'build' && t.source === 'Workspace' && typeof t.scope === 'object' && t.scope.uri.toString() === keyOf(alpha()))) {
+        return;
+      }
+      assert.ok(Date.now() < deadline, 'VS Code should list the fixture task alpha build');
+      await sleep(100);
+    }
+  }
+
   it('runs the real fixture task through fetchTasks', async () => {
     stubExecute();
+    await waitForFixtureBuild();
     const { run, entry } = await loadedEntry(buildId());
     await run(entry);
     assert.equal(executed.length, 1);
