@@ -169,11 +169,10 @@ class FakeContext {
     return this.list;
   }
 
-  settle(folderKey?: string): PromiseLike<void> {
+  settle(folderKey?: string): PromiseLike<boolean | void> {
     this.settleCalls++;
     this.settledKeys.push(folderKey);
-    // Typed as `DispatchContext.settle` is until it reports the bound; the `false` it resolves reaches the dispatcher as is.
-    return this.onSettle() as PromiseLike<void>;
+    return this.onSettle();
   }
 
   folderName(key: string): string {

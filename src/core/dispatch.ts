@@ -46,8 +46,12 @@ export interface DispatchHost<T> {
 export interface DispatchContext {
   /** Every loaded entry, hidden ones included. */
   entries(): readonly TaskEntry[];
-  /** Resolves when the task file of folder `folderKey` is as current as the file events seen so far. A rejection counts as settled. */
-  settle(folderKey: string): PromiseLike<void>;
+  /**
+   * Resolves when the task file of folder `folderKey` is as current as the file events seen so far. `false` means it
+   * stopped waiting at its bound with a change still on its way, so the entries may be outdated; `true` or nothing
+   * means settled. A rejection counts as settled.
+   */
+  settle(folderKey: string): PromiseLike<boolean | void>;
   /** Display name of a folder key, for messages. */
   folderName(key: string): string;
   /** Every folder of the window. Read once per fetch to name the folders of unmatched entries. */
@@ -154,7 +158,12 @@ export class TaskDispatcher<T> {
         return;
       }
       // The folder was dropped on a file event, but the entries reload after a delay: wait for them.
-      await Promise.resolve(this.context.settle(current.folderKey)).catch(() => undefined);
+      const settled = await Promise.resolve(this.context.settle(current.folderKey)).catch(() => undefined);
+      // Stopped at its bound: the entries may be older than a change still on its way, so don't act on them.
+      if (settled === false) {
+        this.tell(`Didn't run "${current.label}": its task file kept changing. Run it again.`);
+        return;
+      }
       const reloaded = this.context.entries().find((candidate) => candidate.id === current.id);
       if (!reloaded) {
         this.tell(`Can't run "${current.label}": it is no longer in the task files.`);

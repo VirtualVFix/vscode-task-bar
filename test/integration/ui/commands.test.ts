@@ -966,12 +966,15 @@ describe('ui commands', () => {
       assert.equal(fake.idsFor('revealPinComment').length, 0);
     });
 
-    it('TB-15: reveals and unpins nothing, without throwing, when the picked task is gone from the latest view', async () => {
+    // The services settle and look the task up by id, so they tell the user why a task the reload dropped can't be
+    // unpinned and keep its pin. The command hands them the picked entry instead of guessing.
+    it('TB-15: hands unpin the picked entry, and reveals nothing, when the picked task is gone from the latest view', async () => {
       const handlers = handlersFor();
       pickStub = pickAfterChange('Lint', sampleWith(lint.entry.id, undefined));
       await assert.doesNotReject(handler(handlers, COMMANDS.unpinTask)());
-      assert.deepEqual(fake.actionCalls, []);
-      assert.ok(fake.log.warnings.length > 0, 'expected a warning for the vanished task');
+      assert.deepEqual(fake.entriesFor('unpin'), [lint.entry]);
+      assert.equal(fake.actionCalls.length, 1, 'only the unpin call');
+      assert.equal(fake.idsFor('revealPinComment').length, 0);
     });
 
     describe('while the reload of a saved pin comment is still pending (real services)', function () {

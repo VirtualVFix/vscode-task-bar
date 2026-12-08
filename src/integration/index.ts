@@ -88,27 +88,30 @@ export function createServices(
    * Resolves when no change observed so far is still on its way to the entries of folder `key`. A change waiting for
    * its debounce is loaded now; one already being read is awaited. A folder no change touches doesn't wait at all.
    * A change saved during the read being awaited needs another round, so it looks again, at most `maxSettleRounds`
-   * times: a file that never stops changing must not hold the caller up. It then goes on with the latest entries.
+   * times: a file that never stops changing must not hold the caller up. It then returns false, so a caller that
+   * acts on the entries (run, unpin) can refuse, and one that only opens a file can go on with the latest entries.
    */
-  async function settleFolder(key: string): Promise<void> {
+  async function settleFolder(key: string): Promise<boolean> {
     // A disposed service loads nothing more, so its pending marks never clear.
     for (let rounds = 0; !disposed && folderPending(key); rounds++) {
       if (rounds >= maxSettleRounds) {
         log.info(`The task file of ${key} kept changing: using the tasks loaded after ${rounds} reloads.`);
-        return;
+        return false;
       }
       await (dirty.has(key) || rereadAll ? loadNow() : queue);
     }
+    return true;
   }
 
   /**
    * The entry with the id of `entry` as the task files have it now, after the observed changes of its folder have
-   * landed. Undefined when the task is gone or hidden.
+   * landed. `current` is undefined when the task is gone or hidden. `settled` is false when the wait stopped at its
+   * bound: `current` may then be older than a change on its way, and the caller must not act on it.
    */
-  async function currentEntry(entry: TaskEntry): Promise<TaskEntry | undefined> {
-    await settleFolder(entry.folderKey);
+  async function currentEntry(entry: TaskEntry): Promise<{ settled: boolean; current: TaskEntry | undefined }> {
+    const settled = await settleFolder(entry.folderKey);
     const current = loadedEntry(entry.id);
-    return current?.hidden ? undefined : current;
+    return { settled, current: current?.hidden ? undefined : current };
   }
 
   /**
@@ -498,8 +501,14 @@ export function createServices(
       );
     },
     async run(entry) {
-      const current = await currentEntry(entry);
+      const { settled, current } = await currentEntry(entry);
       const generation = runner.generationOf(entry.folderKey);
+      // At the bound the loaded entries may be older than a change on its way, hidden or gone included: run nothing.
+      // The bound line is in the log already.
+      if (!settled) {
+        void vscode.window.showInformationMessage(`Didn't run "${entry.label}": its task file kept changing. Run it again.`);
+        return;
+      }
       if (!current) {
         const message = `Can't run "${entry.label}": ${missingReason(entry)}.`;
         log.warn(message);
@@ -542,7 +551,12 @@ export function createServices(
       // removed by editing the file, so open the comment and leave the stored pin alone. A task gone or hidden keeps
       // its stored pin too: the pin does nothing while the task is gone or hidden, and pins a task with the same
       // label when one is back in that folder, where Unpin removes it. The user is told why nothing was unpinned.
-      const current = await currentEntry(entry);
+      const { settled, current } = await currentEntry(entry);
+      // At the bound the pin source may be older than a change on its way: change nothing.
+      if (!settled) {
+        void vscode.window.showInformationMessage(`Didn't unpin "${entry.label}": its task file kept changing. Unpin it again.`);
+        return;
+      }
       if (!current) {
         void vscode.window.showInformationMessage(`Can't unpin "${entry.label}": ${missingReason(entry)}.`);
         return;

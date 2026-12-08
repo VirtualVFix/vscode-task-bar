@@ -163,9 +163,11 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
         return;
       }
       const task = await pickToUnpin(view, 'Select a task to unpin');
-      const latest = task && latestPicked(COMMANDS.unpinTask, task);
-      if (latest) {
-        await services.unpin(latest.entry);
+      if (task) {
+        // The row may be older than a reload: hand over the entry the latest view has. A task the reload dropped has
+        // no row any more, and the services say why it can't be unpinned, so the picked entry goes to them.
+        const latest = findItem(services.view, task.entry.id);
+        await services.unpin((latest ?? task).entry);
       }
     },
     [COMMANDS.runTask]: withTask(COMMANDS.runTask, (entry) => services.run(entry), (arg) => resolveTaskArg(services, arg)),
