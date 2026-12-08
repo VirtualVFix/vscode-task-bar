@@ -90,34 +90,40 @@ export function createServices(
    * A change saved during the read being awaited needs another round, so it looks again, at most `maxSettleRounds`
    * times: a file that never stops changing must not hold the caller up. It then returns false, so a caller that
    * acts on the entries (run, unpin) can refuse, and one that only opens a file can go on with the latest entries.
+   * `generation` is the folder's freshness token, taken in the same synchronous block as the check that ends the
+   * wait, so the token and the entries read right after it describe the same moment.
    */
-  async function settleFolder(key: string): Promise<boolean> {
+  async function settleFolder(key: string): Promise<{ settled: boolean; generation: number }> {
     // A disposed service loads nothing more, so its pending marks never clear.
     for (let rounds = 0; !disposed && folderPending(key); rounds++) {
       if (rounds >= maxSettleRounds) {
-        log.info(`The task file of ${key} kept changing: using the tasks loaded after ${rounds} reloads.`);
-        return false;
+        log.info(`The task file of ${key} kept changing after ${rounds} reloads.`);
+        return { settled: false, generation: runner.generationOf(key) };
       }
       await (dirty.has(key) || rereadAll ? loadNow() : queue);
     }
-    return true;
+    return { settled: true, generation: runner.generationOf(key) };
   }
 
   /**
    * The entry with the id of `entry` as the task files have it now, after the observed changes of its folder have
    * landed. `current` is undefined when the task is gone or hidden. `settled` is false when the wait stopped at its
-   * bound: `current` may then be older than a change on its way, and the caller must not act on it.
+   * bound: `current` may then be older than a change on its way, and the caller must not act on it. `generation` is
+   * the folder's token from the settled moment.
    */
-  async function currentEntry(entry: TaskEntry): Promise<{ settled: boolean; current: TaskEntry | undefined }> {
-    const settled = await settleFolder(entry.folderKey);
+  async function currentEntry(
+    entry: TaskEntry,
+  ): Promise<{ settled: boolean; generation: number; current: TaskEntry | undefined }> {
+    const { settled, generation } = await settleFolder(entry.folderKey);
     const current = loadedEntry(entry.id);
-    return { settled, current: current?.hidden ? undefined : current };
+    return { settled, generation, current: current?.hidden ? undefined : current };
   }
 
   /**
-   * Like `currentEntry`, for opening a file instead of running: a task that was already hidden when `entry` was
-   * taken (asked for by id) still opens, and only a task hidden since a row was drawn counts as gone. Undefined
-   * when the task is gone, or became hidden.
+   * Like `currentEntry`, for opening a file instead of running. No command hands over a hidden entry (the view and
+   * `findEntry` leave hidden tasks out), so a task hidden from the start reaches this only from a direct caller,
+   * which still opens it. A task hidden since the row was drawn counts as gone. Undefined when the task is gone, or
+   * became hidden.
    */
   async function currentEntryToOpen(entry: TaskEntry): Promise<TaskEntry | undefined> {
     await settleFolder(entry.folderKey);
@@ -140,7 +146,7 @@ export function createServices(
     folderName: (key) => folderInfos().find((folder) => folder.key === key)?.name ?? key,
     folders: folderInfos,
     // The run's retry settles its folder like the first lookup: same loop, bound and log line.
-    settle: settleFolder,
+    settle: async (key) => (await settleFolder(key)).settled,
   });
 
   /** The workspace folder of the active editor, else the first folder. */
@@ -501,8 +507,11 @@ export function createServices(
       );
     },
     async run(entry) {
-      const { settled, current } = await currentEntry(entry);
-      const generation = runner.generationOf(entry.folderKey);
+      const { settled, generation, current } = await currentEntry(entry);
+      // A service disposed during the wait leaves a change maybe pending: act on nothing, say nothing.
+      if (disposed) {
+        return;
+      }
       // At the bound the loaded entries may be older than a change on its way, hidden or gone included: run nothing.
       // The bound line is in the log already.
       if (!settled) {
@@ -515,8 +524,9 @@ export function createServices(
         void vscode.window.showWarningMessage(message);
         return;
       }
-      // Taken right after the lookup, before anything else can wait: a change observed from here on makes the run
-      // look the entry up again instead of running the one it has.
+      // `generation` was taken in the settle's last check, the moment `current` was read. Entries change only in a
+      // load, and a load of this folder needs a mark set by a file event or a refresh, which also bumps the
+      // generation: a change from then on makes the run look the entry up again instead of running this one.
       await runner.run(current, generation);
     },
     async goToDefinition(entry) {
@@ -552,6 +562,10 @@ export function createServices(
       // its stored pin too: the pin does nothing while the task is gone or hidden, and pins a task with the same
       // label when one is back in that folder, where Unpin removes it. The user is told why nothing was unpinned.
       const { settled, current } = await currentEntry(entry);
+      // A service disposed during the wait leaves a change maybe pending: change nothing, say nothing.
+      if (disposed) {
+        return;
+      }
       // At the bound the pin source may be older than a change on its way: change nothing.
       if (!settled) {
         void vscode.window.showInformationMessage(`Didn't unpin "${entry.label}": its task file kept changing. Unpin it again.`);
