@@ -9,7 +9,7 @@ All notable changes to Task Bar are listed here, newest first.
 ## Links
 - [Task Bar repository](https://github.com/VirtualVFix/vscode-task-bar)
 
-## Unreleased
+## 0.4.1
 - A task that was hidden or edited a moment before your click is no longer run in its old form. Task Bar reads the changed file first: an edited task runs as it is now, and a hidden or removed one doesn't run.
 - When several tasks share a name, Task Bar compares the command and arguments this OS runs, so a `windows`, `osx` or `linux` block counts, and asks you when it can't tell which one to run.
 - A task entry in `tasks` that isn't an object no longer erases the `recent` start times of the tasks around it.
