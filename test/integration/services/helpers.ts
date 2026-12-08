@@ -45,6 +45,34 @@ export async function waitFor<T>(probe: () => T | undefined | null | false, time
   }
 }
 
+/** Resolves once the current turn of the event loop, with every promise callback it queued, has finished. */
+export function nextTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** How long a setup step may take on a slow runner before the test reports it as not reached. */
+export const SETUP_TIMEOUT_MS = 10000;
+
+/**
+ * Waits for a setup step like `waitFor` and prints `[setup-ms] <what> <ms>`, so slow steps can be found in the logs.
+ * A step that never happens fails with `setup not reached: <what>`: a timing miss must not read as a behavior failure.
+ */
+export async function setupStep<T>(what: string, probe: () => T | undefined | null | false, timeoutMs = SETUP_TIMEOUT_MS): Promise<T> {
+  const started = Date.now();
+  try {
+    return await waitFor(probe, timeoutMs, what);
+  } catch {
+    throw new Error(`setup not reached: ${what} (waited ${timeoutMs} ms)`);
+  } finally {
+    console.log(`[setup-ms] ${what} ${Date.now() - started}`);
+  }
+}
+
+/** How many times the services under test have parsed the task file of folder `key`. */
+export function parsesOf(core: FakeCore, key: string): number {
+  return core.parseCalls.filter((call) => call.source.folderKey === key).length;
+}
+
 /** A `vscode.Memento` backed by a Map. Values are copied through JSON like the real one. */
 export class MemoryMemento implements vscode.Memento {
   private readonly values = new Map<string, string>();
@@ -679,6 +707,8 @@ export class ReadFileStub {
   readonly reads: string[] = [];
   private readonly gates = new Map<string, { opened: Promise<void>; open: () => void; readFirst: boolean }>();
   private readonly failures = new Map<string, () => Error>();
+  /** Reads held by `holdAfterReading` still taking their copy of the file. */
+  private copying = 0;
 
   constructor(stubs: Stubs) {
     const real = vscode.workspace.fs;
@@ -728,6 +758,11 @@ export class ReadFileStub {
     this.gates.set(uri.toString(), { opened, open, readFirst });
   }
 
+  /** True while reads of `uri` are held. */
+  holding(uri: vscode.Uri): boolean {
+    return this.gates.has(uri.toString());
+  }
+
   /** Lets the held reads of `uri` go on. */
   release(uri: vscode.Uri): void {
     this.gates.get(uri.toString())?.open();
@@ -749,11 +784,27 @@ export class ReadFileStub {
     return this.reads.filter((read) => read === uri.toString()).length;
   }
 
+  /**
+   * Reads held by `holdAfterReading` that have begun and not yet taken their copy of the file. While one is in
+   * flight, a change saved now may or may not reach it.
+   */
+  get copiesInFlight(): number {
+    return this.copying;
+  }
+
   private async read(real: vscode.FileSystem, uri: vscode.Uri): Promise<Uint8Array> {
     const key = uri.toString();
     this.reads.push(key);
     const gate = this.gates.get(key);
-    const early = gate?.readFirst ? await real.readFile(uri) : undefined;
+    let early: Uint8Array | undefined;
+    if (gate?.readFirst) {
+      this.copying++;
+      try {
+        early = await real.readFile(uri);
+      } finally {
+        this.copying--;
+      }
+    }
     if (gate) {
       await gate.opened;
     }
@@ -767,7 +818,8 @@ export class ReadFileStub {
 
 /**
  * One folder's tasks.json, for tests that save a newer change while the reload of an older one is held. Reads of the
- * file are held from the start, and each held read gets the file as it was when the read began.
+ * file are held from the start unless `holdFromStart` is false, and each held read gets the file as it was when the
+ * read began.
  */
 export class HeldTaskFile {
   readonly uri: vscode.Uri;
@@ -777,10 +829,13 @@ export class HeldTaskFile {
   constructor(
     private readonly harness: Harness,
     folder: vscode.WorkspaceFolder,
+    holdFromStart = true,
   ) {
     this.uri = tasksJsonUri(folder);
     this.reads = new ReadFileStub(harness.stubs);
-    this.reads.holdAfterReading(this.uri);
+    if (holdFromStart) {
+      this.reads.holdAfterReading(this.uri);
+    }
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '.vscode/tasks.json'));
     const count = (): void => {
       this.events++;
@@ -803,30 +858,55 @@ export class HeldTaskFile {
     return readText(this.uri.fsPath);
   }
 
-  /** Saves `text` and resolves once the reload the change starts is held at its read. */
+  /**
+   * Resolves once every held read that has begun has its copy of the file, so a change saved after this reaches
+   * none of them. Reads of every reader in the window count, the extension's own services included.
+   */
+  async copiesTaken(): Promise<void> {
+    // A call made just before starts its read in promise callbacks of this turn: let them run, so that read counts.
+    await nextTurn();
+    await setupStep('held reads have their copy of the task file', () => this.reads.copiesInFlight === 0);
+  }
+
+  /**
+   * Saves `text` and resolves once a reload of the change is held at its read. A reader's reload starts after the
+   * same event reached every watcher, so the services under test have observed the change by then: a call made now
+   * waits for it, and the read it starts is held too.
+   */
   async saveAndHoldReload(text: string): Promise<void> {
+    await this.copiesTaken();
     const before = this.readCount;
     await this.harness.files.write(this.uri.fsPath, text);
-    await waitFor(() => this.readCount > before, CHANGE_TIMEOUT_MS, 'the change should start a held reload of the task file');
-    // Every watcher gets the same event; this margin lets the services under test start their own held read too.
+    await setupStep('saveAndHoldReload: a reload of the saved change is held at its read', () => this.readCount > before);
+    // A margin only, for the services under test to begin their own held read: nothing depends on it.
     await sleep(300);
   }
 
   /**
    * Saves `text` and resolves once the services under test have observed the change. Reads held now stay held, so
-   * a change saved while one is held reaches the services only through a later read.
+   * a change saved while one is held reaches the services only through a later read. Reads that began before the
+   * save get the older text: the save waits until they have their copy.
    */
   async saveAndObserve(text: string): Promise<void> {
+    await this.copiesTaken();
     const before = this.events;
     await this.harness.files.write(this.uri.fsPath, text);
-    await waitFor(() => this.events > before, CHANGE_TIMEOUT_MS, 'a watcher should see the saved change');
-    // Every watcher gets the same event; this margin is past the reload debounce of the services under test too.
+    // Every watcher gets the same event in the same dispatch, the services' ones included.
+    await setupStep('saveAndObserve: a watcher sees the saved change', () => this.events > before);
+    // A margin only, past the reload debounce of the services under test: nothing depends on it.
     await sleep(300);
   }
 
   /** Lets the held reads go on. Later reads aren't held. */
   release(): void {
     this.reads.release(this.uri);
+  }
+
+  /** Holds the reads that begin from now on, each with the file as it is when it begins. No change while reads are held. */
+  holdNext(): void {
+    if (!this.reads.holding(this.uri)) {
+      this.reads.holdAfterReading(this.uri);
+    }
   }
 
   /** Lets the held reads go on and holds the reads that begin after, each with the file as it is when it begins. */
@@ -852,8 +932,8 @@ export interface KeptChangingCall {
 /**
  * Keeps the tasks.json of `folder` changing while `call` waits. Saves `change(text, 1)` and holds its reload, starts
  * `call()`, then saves `change(text, n)` during each held read before letting that read go on, until the call resolves
- * or `maxChanges` are saved. Then lets the reads go on and waits for the call. Start the services first: their first
- * load must not be held.
+ * or `maxChanges` are saved. Then lets the reads go on and waits for the call. Start the services first, on
+ * `harness.core`, whose parses pace the changes: their first load must not be held.
  */
 export async function callWhileTaskFileKeepsChanging(
   harness: Harness,
@@ -879,15 +959,20 @@ export async function callWhileTaskFileKeepsChanging(
   const pending = call().then(() => {
     at.changes = changes;
   });
+  const key = keyOf(folder);
   while (at.changes === undefined && changes < maxChanges) {
     changes++;
     text = next(text);
+    // Waits until the read the call waits for has its copy, so this change lands after it.
     await held.saveAndObserve(text);
-    const readsBefore = held.readCount;
+    const parsesBefore = parsesOf(harness.core, key);
     held.releaseAndHoldNext();
-    await waitFor(() => at.changes !== undefined || held.readCount > readsBefore, CHANGE_TIMEOUT_MS, 'the call should resolve or read the file again');
-    // Every reader of the file starts its next read about now; let the services under test start theirs.
-    await sleep(300);
+    // Paced by the services under test, not by any reader: once they have parsed the released read, the call has
+    // either resolved or begun its next read in the same turn, and that read is held.
+    await setupStep(
+      `change ${changes}: the call resolves or the services under test load the released read`,
+      () => at.changes !== undefined || parsesOf(harness.core, key) > parsesBefore,
+    );
   }
   const resolvedWhileChanging = at.changes !== undefined || (await Promise.race([pending.then(() => true), sleep(hangMs).then(() => false)]));
   held.release();

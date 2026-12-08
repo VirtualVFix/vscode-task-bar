@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as vscode from 'vscode';
 import type { TaskBarServices } from '../../../src/contracts';
 import { taskId, type TaskEntry } from '../../../src/model';
@@ -14,6 +15,7 @@ import {
   keyOf,
   ReadFileStub,
   readText,
+  setupStep,
   sleep,
   tasksJsonUri,
   waitFor,
@@ -258,35 +260,40 @@ describe('services: fetchTasks cache', () => {
     // The tests above click while the reload is already reading. These click earlier: the watcher has fired and
     // the services have marked the file, but the reload is only scheduled behind the debounce. Nothing is reading,
     // so only the marked change itself tells the run to load the file first.
-    describe('TB-03: a click inside the debounce window', () => {
-      /** When the click came, measured against reads of alpha's tasks.json. */
-      interface DebounceClick {
-        /** Reads of alpha's tasks.json before the file was written. */
-        readonly readsBefore: number;
-        /** Reads of alpha's tasks.json when `run` was called. */
-        readonly readsAtClick: number;
-      }
+    describe('TB-03: a click inside the debounce window', function () {
+      // Room for the retries of the click on a slow runner.
+      this.timeout(60000);
+
+      /** How many saves of the edit are tried before the debounce window counts as not reached. */
+      const CLICK_ATTEMPTS = 4;
 
       /**
        * Writes `edit(current text)` to alpha's tasks.json and calls `services.run(entry)` as soon as a watcher of our
-       * own sees the change, before the debounce lets the reload start. Resolves once the run is done.
+       * own sees the change, before the debounce lets the reload start. Resolves once the run is done. The window is
+       * short (the reload debounce), and a slow runner can deliver the event late, or a watcher of ours can miss the
+       * first one: when a read began before the click, it puts the file back, waits for the services to load it and
+       * tries again, up to CLICK_ATTEMPTS times, then fails with "setup not reached".
        */
-      async function clickInsideDebounceWindow(services: TaskBarServices, entry: TaskEntry, edit: (text: string) => string): Promise<DebounceClick> {
+      async function clickInsideDebounceWindow(services: TaskBarServices, entry: TaskEntry, edit: (text: string) => string): Promise<void> {
         const uri = tasksJsonUri(alpha());
+        const key = keyOf(alpha());
         const original = await readText(uri.fsPath);
         const edited = edit(original);
         assert.notEqual(edited, original, 'the edit should change alpha tasks.json');
         const reads = new ReadFileStub(harness.stubs);
         const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(alpha(), '.vscode/tasks.json'));
-        const clicked: { run?: Promise<void>; readsAtClick?: number } = {};
+        // The attempt in progress: set while its save of the edit waits for a click.
+        let attempt: { run?: Promise<void>; readsAtClick?: number } | undefined;
         const onEvent = (): void => {
-          if (clicked.run !== undefined) {
+          const current = attempt;
+          // A late event of an earlier save must not click: only the edited file on disk counts.
+          if (!current || current.run !== undefined || readFileSync(uri.fsPath, 'utf8') !== edited) {
             return;
           }
           // The services' watcher gets the same event in the same dispatch. A microtask runs after every listener of
           // it, so the services have marked the file by then, and long before the debounce timer can fire.
-          clicked.run = Promise.resolve().then(() => {
-            clicked.readsAtClick = reads.readsOf(uri);
+          current.run = Promise.resolve().then(() => {
+            current.readsAtClick = reads.readsOf(uri);
             return services.run(entry);
           });
         };
@@ -296,31 +303,42 @@ describe('services: fetchTasks cache', () => {
             disposable.dispose();
           }
         });
-        const readsBefore = reads.readsOf(uri);
-        await harness.files.write(uri.fsPath, edited);
-        await waitFor(() => clicked.run !== undefined, CHANGE_TIMEOUT_MS, 'a watcher should see the change of alpha tasks.json');
-        await clicked.run;
-        return { readsBefore, readsAtClick: clicked.readsAtClick ?? -1 };
-      }
-
-      /** Fails unless the click came before the reload began to read the file. */
-      function assertInsideDebounceWindow(click: DebounceClick): void {
-        assert.equal(click.readsAtClick, click.readsBefore, 'the click should come before the reload reads alpha tasks.json');
+        for (let n = 1; ; n++) {
+          const current: { run?: Promise<void>; readsAtClick?: number } = {};
+          const readsBefore = reads.readsOf(uri);
+          attempt = current;
+          await harness.files.write(uri.fsPath, edited);
+          await setupStep(`click attempt ${n}: a watcher sees the saved edit`, () => current.run !== undefined);
+          await current.run;
+          attempt = undefined;
+          if (current.readsAtClick === readsBefore) {
+            return;
+          }
+          if (n >= CLICK_ATTEMPTS) {
+            throw new Error(`setup not reached: a click before the reload reads alpha tasks.json, in ${n} attempts`);
+          }
+          // Back to the state the test started from: the file as it was, loaded, and nothing run or shown.
+          const parsesBefore = harness.core.parseCalls.length;
+          await harness.files.write(uri.fsPath, original);
+          await setupStep(`click attempt ${n}: the services load the file put back`, () =>
+            harness.core.parseCalls.slice(parsesBefore).some((call) => call.source.folderKey === key && call.text === original),
+          );
+          executed.length = 0;
+          harness.window.warningMessages.length = 0;
+        }
       }
 
       it('TB-03: a task hidden in its task file is not run when the click comes before the reload starts', async () => {
         stubFetch([fakeTask('build', 'Workspace', alpha())]);
         const { services, entry } = await loaded();
-        const click = await clickInsideDebounceWindow(services, entry, hideBuild);
-        assertInsideDebounceWindow(click);
+        await clickInsideDebounceWindow(services, entry, hideBuild);
         assert.deepEqual(executed, [], 'a task hidden in its task file before the click should not run');
       });
 
       it('TB-03: a task removed from its task file is not run when the click comes before the reload starts', async () => {
         stubFetch([fakeTask('build', 'Workspace', alpha())]);
         const { services, entry } = await loaded();
-        const click = await clickInsideDebounceWindow(services, entry, renameBuild);
-        assertInsideDebounceWindow(click);
+        await clickInsideDebounceWindow(services, entry, renameBuild);
         assert.deepEqual(executed, [], 'a task gone from its task file before the click should not run');
       });
 
@@ -330,15 +348,17 @@ describe('services: fetchTasks cache', () => {
         stubFetch([shellBuild, processBuild]);
         const { services, entry } = await loaded();
         assert.equal(entry.type, 'shell', 'the clicked row should still have the old type');
-        const click = await clickInsideDebounceWindow(services, entry, makeBuildAProcess);
-        assertInsideDebounceWindow(click);
+        await clickInsideDebounceWindow(services, entry, makeBuildAProcess);
         assert.deepEqual(executed, [processBuild], 'the run should use the task as the file defines it now');
       });
     });
 
     // A first change is held at its read when the click comes. A second change is saved and observed while that read
     // is still held, so the read the run waits for has the first change only. The run must use the second.
-    describe('TB-03: a second change saved while the reload of the first is held', () => {
+    describe('TB-03: a second change saved while the reload of the first is held', function () {
+      // Room for several setup steps on a slow runner, so a missed step reports itself instead of timing out.
+      this.timeout(60000);
+
       /**
        * Saves `first(text)` to alpha's tasks.json and holds its reload, clicks `entry`, saves `second(first text)`
        * while the reload is still held, then lets the reads go on and waits for the run.
@@ -356,8 +376,8 @@ describe('services: fetchTasks cache', () => {
         const secondText = second(firstText);
         assert.notEqual(secondText, firstText, 'the second change should change alpha tasks.json again');
         await held.saveAndHoldReload(firstText);
+        // The services have observed the first change, so the run waits for its held read from this call on.
         const run = services.run(entry);
-        await sleep(100);
         await held.saveAndObserve(secondText);
         held.release();
         await run;
@@ -402,8 +422,8 @@ describe('services: fetchTasks cache', () => {
         assert.notEqual(hiddenText, firstText, 'the hiding change should change alpha tasks.json');
         duringFetch.hide = () => held.saveAndObserve(hiddenText);
         await held.saveAndHoldReload(firstText);
+        // The services have observed the first change, so the run waits for its held read from this call on.
         const run = services.run(entry);
-        await sleep(100);
         held.release();
         await run;
         assert.ok(fetches >= 1, 'the run should have looked up the VS Code tasks');
@@ -428,38 +448,52 @@ describe('services: fetchTasks cache', () => {
         second: (text: string) => string,
         third: (text: string) => string,
       ): Promise<void> {
-        // Created after the first load, which must not be held.
-        const held = new HeldTaskFile(harness, alpha());
+        // Nothing is held until the run fetches: a hold set earlier could catch a read the run waits for, which no
+        // later step would let go.
+        const held = new HeldTaskFile(harness, alpha(), false);
         const firstText = first(await held.text());
         const secondText = second(firstText);
         const thirdText = third(secondText);
         assert.notEqual(secondText, firstText, 'the second change should change alpha tasks.json');
         assert.notEqual(thirdText, secondText, 'the third change should change alpha tasks.json');
-        const firstFetch = { done: false };
+        const firstFetch: { done: boolean; error?: unknown } = { done: false };
         harness.stubs.replace(vscode.tasks, 'fetchTasks', async (_filter?: vscode.TaskFilter) => {
           fetches++;
           if (fetches === 1) {
-            await held.saveAndObserve(secondText);
+            try {
+              // The run has settled on the first change by now: only the reads of the second change are held.
+              held.holdNext();
+              await held.saveAndObserve(secondText);
+            } catch (error) {
+              firstFetch.error = error;
+              throw error;
+            }
             firstFetch.done = true;
           }
           return [...hostTasks];
         });
-        await held.saveAndHoldReload(firstText);
-        const run = services.run(entry);
-        await sleep(100);
-        const readsBeforeSecond = held.readCount;
-        held.releaseAndHoldNext();
-        // The retry settles right after the stale first look, before any file event of the third change can arrive.
-        await waitFor(
-          () => firstFetch.done && held.readCount > readsBeforeSecond,
-          CHANGE_TIMEOUT_MS,
-          'the second change should start a held reload while the run fetches',
+        const parsesBefore = harness.core.parseCalls.length;
+        await harness.files.write(held.uri.fsPath, firstText);
+        await setupStep('the services under test load the first change', () =>
+          harness.core.parseCalls.slice(parsesBefore).some((call) => call.source.folderKey === keyOf(alpha()) && call.text === firstText),
         );
+        const state: { runDone: boolean } = { runDone: false };
+        const run = services.run(entry).then(() => {
+          state.runDone = true;
+        });
+        await setupStep('the run fetches the VS Code tasks once and saves the second change', () => firstFetch.done || firstFetch.error !== undefined);
+        if (firstFetch.error !== undefined) {
+          throw firstFetch.error;
+        }
+        // The stale first look, the retry's settle and the read it starts follow the fetch in the turn it resolved in,
+        // so the retry's read of the second change has begun; once it has its copy, the third change can't reach it.
+        await held.copiesTaken();
+        if (state.runDone) {
+          throw new Error('setup not reached: the first look of the run should go stale on the second change and the retry wait for its reload');
+        }
         await held.saveAndObserve(thirdText);
         held.release();
         await run;
-        // A retry that finds the task hidden stops before it fetches again, so only the first look is certain here.
-        assert.ok(firstFetch.done, 'the run should have looked up the VS Code tasks once before the third change');
       }
 
       it('TB-03: a task hidden by a third change saved while the retry waits for the reload of the second is not run', async () => {

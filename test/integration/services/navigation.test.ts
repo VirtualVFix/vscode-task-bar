@@ -17,6 +17,7 @@ import {
   ReadFileStub,
   readText,
   revertDirtyDocuments,
+  setupStep,
   sleep,
   tasksJsonUri,
   waitFor,
@@ -511,13 +512,17 @@ describe('services: go to definition while the task file keeps changing', functi
     });
     while (!at.resolve && changes < MAX_CHANGES) {
       text = withBuildPinCommentMovedDown(text);
+      // Waits until the read the call waits for has its copy, so this change lands after it.
       await held.saveAndObserve(text);
       changes++;
-      const readsBefore = held.readCount;
+      const parsesBefore = alphaParses().length;
       held.releaseAndHoldNext();
-      await waitFor(() => at.resolve !== undefined || held.readCount > readsBefore, CHANGE_TIMEOUT_MS, 'the call should resolve or read the file again');
-      // Every reader of the file starts its next read about now; let the services under test start theirs.
-      await sleep(300);
+      // Paced by the services under test, not by any reader: once they have parsed the released read, the call has
+      // either resolved or begun its next read in the same turn, and that read is held.
+      await setupStep(
+        `go to definition, change ${changes}: the call resolves or the services under test load the released read`,
+        () => at.resolve !== undefined || alphaParses().length > parsesBefore,
+      );
     }
     const resolvedWhileChanging = at.resolve !== undefined || (await Promise.race([pending.then(() => true), sleep(HANG_MS).then(() => false)]));
     held.release();
@@ -541,7 +546,14 @@ describe('services: go to definition while the task file keeps changing', functi
   it('TB-10: with maxSettleRounds 2, go to definition stops after two rounds, not the default bound', async () => {
     const outcome = await goToDefinitionWhileChanging();
     assert.ok(outcome.resolvedWhileChanging, 'the call should resolve while changes still come');
-    assert.ok(outcome.changesBeforeResolve <= 4, `two rounds should take at most four changes: ${outcome.changesBeforeResolve} change(s)`);
+    // The bound counts the loads the services under test waited for, not the changes the test saved meanwhile: those
+    // depend on how fast the runner is. A round waits for the load in progress and, when a change is marked again by
+    // then, one more it starts itself: at most two loads a round, fewer than the default bound's five rounds need.
+    const most = 2 * TWO_ROUNDS.maxSettleRounds;
+    assert.ok(
+      outcome.readsWaitedFor <= most,
+      `the call should wait for at most ${most} loads of alpha tasks.json in ${TWO_ROUNDS.maxSettleRounds} rounds: ${outcome.readsWaitedFor} load(s)`,
+    );
   });
 
   it('TB-10: with maxSettleRounds 2, go to definition puts the cursor on the label of the latest loaded read', async () => {
