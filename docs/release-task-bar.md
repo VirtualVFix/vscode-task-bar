@@ -58,7 +58,7 @@ The workflow has four jobs:
 
 1. `ci` runs `ci.yml`. The next jobs wait for it.
 2. `build` has read access only. It stops when the run isn't on `main`. It checks out the commit CI tested, not whatever `main` points to by now, and checks that `HEAD` is that commit. Then it runs `npm ci` and `npm version <bump>`, moves `## Unreleased` into the new version with `release-changelog.mjs`, runs `npm run test:unit` on that bumped tree in a step of its own, builds `vscode-task-bar-<version>.vsix`, records its name and SHA-256 in `release-asset.json` with `scripts/release-github.mjs record`, and uploads `release-vsix`, which holds exactly that one `.vsix` and no other file, and `release-files`. A failing unit test stops the run before the `release` job. The job summary names the tested commit, the parent of the bump and the recorded name and digest.
-3. `release` is the only job that can write, and a dry run skips it. It runs no npm, so no package script sees the token. It first runs `release-github.mjs verify <version>`: the one `.vsix` here must be the recorded one. Then it checks that the `.vsix` and `package.json` both have the new version, that `version` and `packages[""].version` in `package-lock.json` are the new version too, and that only the three files differ from the tested commit. In `package.json` and `package-lock.json` only the version fields may change: any other difference from the tested commit stops the job before the commit. `release-github.mjs check-tag` checks that the `.vsix` is the recorded one and, when the tag already exists, that the tag is ours, see below. The job then commits `Release <version>` as Mr.ToxFox with the owner's no-reply address, tags `v<version>`, pushes both, and runs `release-github.mjs github-release`. That creates the GitHub Release `v<version>` as a draft with the notes and no files, uploads the `.vsix`, checks the uploaded file against the record and only then publishes the release.
+3. `release` is the only job that can write, and a dry run skips it. It runs no npm, so no package script sees the token. It first runs `release-github.mjs verify <version>`: the one `.vsix` here must be the recorded one, see below. Then it checks that the `.vsix` and `package.json` both have the new version, that `version` and `packages[""].version` in `package-lock.json` are the new version too, and that only the three files differ from the tested commit. In `package.json` and `package-lock.json` only the version fields may change: any other difference from the tested commit stops the job before the commit. `release-github.mjs check-tag` checks that the `.vsix` is the recorded one and, when the tag already exists, that the tag is ours, see below. The job then commits `Release <version>` as Mr.ToxFox with the owner's no-reply address, tags `v<version>`, pushes both, and runs `release-github.mjs github-release`. That creates the GitHub Release `v<version>` as a draft with the notes and no files, uploads the `.vsix`, checks the uploaded file against the record and only then publishes the release.
 4. `publish` runs only with Publish on and no dry run. It installs the locked `vsce` with `npm ci --ignore-scripts`, downloads `release-vsix`, downloads `release-files` into a `release-files` folder (so the tested `package.json` stays the one in the working directory), runs `release-github.mjs verify <version> release-files/release-asset.json` on the `.vsix` and publishes it to the VS Code Marketplace with `npm exec --no -- vsce publish`, which never downloads a tool from the registry.
 
 A dry run ends after the `build` job. Its `.vsix` is the `release-vsix` artifact of the run, with the new version. Only one release run goes at a time.
@@ -68,21 +68,33 @@ The commit and the tag go in one atomic push, `git push --atomic origin HEAD:ref
 ## Retrying a failed release
 When the GitHub Release step fails after the push, `main` and the tag are already in place. Re-run the failed job from the run's page. Don't start a new release run, because it would bump the version again.
 
-The re-run first runs `scripts/release-github.mjs check-tag`. The `.vsix` must be the one the build recorded in `release-asset.json`, name and SHA-256. When tag `v<version>` already exists, it must also be ours:
+The re-run first runs `scripts/release-github.mjs check-tag`, which starts with the same `.vsix` check as `verify`, see below. When tag `v<version>` already exists, it must also be ours:
 
-- Its commit sits right on top of the tested commit.
+- Its commit is on `main`: reachable from the `main` the release job's checkout fetched. When `main` was not fetched, the tag can't be checked and the run stops.
+- Its commit has exactly one parent, the tested commit. A merge commit, or a commit on top of any other commit, is refused.
 - It differs from the tested commit only in `package.json`, `package-lock.json` and `CHANGELOG.md`.
 - Those three files are, byte for byte, the files the build made. So the version and the `CHANGELOG.md` section are the intended bump, and nothing else came along.
 
-When all of that holds, the push is skipped. Anything else stops the run with a message, and nothing is changed.
+A tag that sits on a release commit which never reached `main` fails the first check, so a tag made by hand can't pass for ours. When all of that holds, the push is skipped. Anything else stops the run with a message, and nothing is changed.
+
+`verify <version> [<record>]` is the `.vsix` check that the release job, `check-tag`, `github-release` and the publish job all run before they use the file. It runs no git and no gh. It passes when:
+
+- The record, `release-asset.json` by default, names `<name>-<version>.vsix`, with `<name>` from `package.json`.
+- That is the only `.vsix` in the working directory, so a wildcard upload or a stray file can't bring in another package.
+- Its SHA-256 is the recorded one.
+- The `extension/package.json` inside the `.vsix` has the release version, and `name`, `publisher`, `main`, `engines` and `contributes` equal those of `package.json`, compared as JSON so key order and formatting don't matter. Fields the packager adds are not compared. The version is checked against the release version and not against `package.json`, because in the publish job that file is the tested commit's, one version behind.
+- The file is a readable zip archive that holds `extension/package.json` exactly once.
 
 Then `scripts/release-github.mjs github-release` finishes the GitHub Release, step by step:
 
-1. When there is no release, it creates a draft release with the notes and no files.
-2. When the release exists, it compares the release's notes with `release-notes.md`, ignoring one trailing newline. When they differ, it replaces them from the file. A failed replacement fails the job and leaves a draft unpublished.
-3. It downloads the recorded asset from the release and compares its SHA-256 with the record.
-4. When the asset is missing, incomplete or not the recorded file, it uploads the `.vsix` again with `--clobber` and checks the download again. A second mismatch fails the job.
-5. Only then is a draft published, or an existing published release accepted. A published release whose `.vsix` was wrong gets the right one.
+1. It runs the `verify` check before any call to GitHub, so a file other than the recorded one is never uploaded.
+2. When there is no release, it creates a draft release with the notes and no files.
+3. When the release exists, it compares the release's notes with `release-notes.md`, ignoring one trailing newline. When they differ, it replaces them from the file. A failed replacement fails the job and leaves a draft unpublished.
+4. It downloads the recorded asset from the release and compares its SHA-256 with the record.
+5. When the asset is missing, unfinished or downloads to bytes that are not the recorded file, it uploads the `.vsix` again with `--clobber` and checks the download again. A second mismatch fails the job.
+6. Only then is a draft published, or an existing published release accepted. A published release whose `.vsix` was wrong gets the right one.
+
+A failed download says nothing about the asset: GitHub can be briefly unreachable. So a listed, finished asset that won't download is tried 3 times, with pauses of 1 and 2 seconds. When all 3 fail, the run stops without replacing the asset and without publishing, and the message says the asset was not replaced. Re-run the failed jobs. When the asset can never be downloaded and every re-run stops there, delete the asset on the release page and re-run, and the next run uploads it again. When the download that checks a fresh upload keeps failing, the asset is uploaded but couldn't be checked, so the release stays a draft until a re-run checks it.
 
 So a run that stopped between the upload and the publish leaves a draft that the next re-run completes, and a re-run of the whole workflow also gets to the publish job.
 
