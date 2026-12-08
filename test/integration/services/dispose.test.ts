@@ -7,9 +7,9 @@ import { alpha, beta, Harness, LOAD_TIMEOUT_MS, readText, RecordingMemento, slee
 
 /** The services' drain promise (TB-31). Fails the test when the services don't offer one. */
 function drainedOf(services: TaskBarServices): Promise<void> {
-  const drained: unknown = 'drained' in services ? services.drained : undefined;
+  const { drained } = services;
   assert.ok(drained instanceof Promise, 'the services should offer a `drained` promise for deactivate() to return');
-  return Promise.resolve(drained).then(() => undefined);
+  return drained;
 }
 
 describe('services: dispose', () => {

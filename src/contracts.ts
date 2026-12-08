@@ -27,11 +27,19 @@ export interface TaskBarServices extends vscode.Disposable {
   readonly log: Logger;
   /** Resolves after the first view is built. */
   readonly ready: Promise<void>;
+  /**
+   * Pending until `dispose()`. After it, resolves once the history writes accepted before it are saved, or once the
+   * shutdown budget runs out. `deactivate()` returns it. Never rejects.
+   */
+  readonly drained: Promise<void>;
   /** Re-reads every task file, drops the `fetchTasks()` cache and rebuilds now, without the debounce. */
   refresh(): Promise<void>;
   /** By id first, else by label: current project, then folder order, then the workspace file. Hidden tasks are never found. */
   findEntry(idOrLabel: string): TaskEntry | undefined;
-  /** Runs the task with `vscode.tasks.executeTask`. Shows a warning when it can't be matched or fails. */
+  /**
+   * Runs the task with `vscode.tasks.executeTask`, as its file defines it once the changes seen so far have loaded.
+   * Shows a warning when the task is gone or hidden by then, can't be matched or fails.
+   */
   run(entry: TaskEntry): Promise<void>;
   /** Opens the task's file with the cursor on its `label`. */
   goToDefinition(entry: TaskEntry): Promise<void>;
@@ -39,7 +47,10 @@ export interface TaskBarServices extends vscode.Disposable {
   revealPinComment(entry: TaskEntry): Promise<void>;
   /** Adds a pin in `workspaceState` and rebuilds. */
   pin(entry: TaskEntry): Promise<void>;
-  /** Removes the `workspaceState` pin and rebuilds. Comment pins are untouched. */
+  /**
+   * Removes the `workspaceState` pin and rebuilds. Comment pins are untouched: when the task has a pin comment once
+   * the changes seen so far have loaded, the comment opens instead and the stored pin stays.
+   */
   unpin(entry: TaskEntry): Promise<void>;
 }
 

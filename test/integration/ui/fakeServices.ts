@@ -62,6 +62,8 @@ export class FakeServices implements TaskBarServices {
   readonly log = new RecordingLogger();
   /** Resolved from the start, unless `deferReady` asked to wait for `resolveReady`. */
   readonly ready: Promise<void>;
+  /** The fake has no history writes to wait for. */
+  readonly drained: Promise<void> = Promise.resolve();
   readonly calls: ServiceCall[] = [];
   private current: TaskView;
   private readonly emitter = new vscode.EventEmitter<TaskView>();

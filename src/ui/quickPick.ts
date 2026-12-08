@@ -12,11 +12,12 @@ export interface RowButton extends vscode.QuickInputButton {
   readonly action: RowAction;
 }
 
-/** A QuickPick entry: a group separator, a task row, or the "Run Task..." row. */
+/** A QuickPick entry: a group separator, a task row, the "Run Task..." row, or the inert "Loading tasks" row. */
 export type TaskPickItem =
   | (vscode.QuickPickItem & { readonly type: 'separator' })
   | (Omit<vscode.QuickPickItem, 'buttons'> & { readonly type: 'task'; readonly task: TaskItem; readonly buttons: readonly RowButton[] })
-  | (vscode.QuickPickItem & { readonly type: 'runTask' });
+  | (vscode.QuickPickItem & { readonly type: 'runTask' })
+  | (vscode.QuickPickItem & { readonly type: 'loading' });
 
 const PLACEHOLDER = 'Select a task to run';
 
@@ -82,6 +83,14 @@ export function buildPickItems(view: TaskView): TaskPickItem[] {
   return items;
 }
 
+/**
+ * The entries shown until the first load ends: one row that does nothing when accepted. The "Run Task..." row waits
+ * for the load, so an early Enter can't leave for VS Code's own picker in a workspace that has tasks.
+ */
+export function buildLoadingItems(): TaskPickItem[] {
+  return [{ type: 'loading', label: 'Loading tasks...', iconPath: new vscode.ThemeIcon('loading~spin'), alwaysShow: true }];
+}
+
 /** True for the buttons this list made, which carry their action. */
 function isRowButton(button: vscode.QuickInputButton): button is RowButton {
   return 'action' in button;
@@ -94,6 +103,8 @@ function isRowButton(button: vscode.QuickInputButton): button is RowButton {
  */
 export class TaskList implements vscode.Disposable {
   private open: { readonly quickPick: vscode.QuickPick<TaskPickItem>; readonly listeners: vscode.Disposable } | undefined;
+  /** True while the open list shows "Loading tasks" instead of the view. */
+  private loading = false;
 
   constructor(private readonly services: TaskBarServices) {}
 
@@ -109,16 +120,21 @@ export class TaskList implements vscode.Disposable {
     return this.open?.quickPick;
   }
 
-  /** Opens the list, or focuses the one already open. */
-  show(): void {
+  /**
+   * Opens the list, or focuses the one already open. With `loading` it opens on the "Loading tasks" row and keeps it
+   * until `finishLoading()`, since the view isn't known yet.
+   */
+  show(options: { readonly loading?: boolean } = {}): void {
     if (this.open) {
       this.open.quickPick.show();
       return;
     }
+    this.loading = options.loading === true;
     const quickPick = vscode.window.createQuickPick<TaskPickItem>();
     quickPick.placeholder = PLACEHOLDER;
     quickPick.matchOnDescription = true;
-    quickPick.items = buildPickItems(this.services.view);
+    quickPick.busy = this.loading;
+    quickPick.items = this.loading ? buildLoadingItems() : buildPickItems(this.services.view);
     const listeners = vscode.Disposable.from(
       quickPick.onDidAccept(() => {
         const picked = quickPick.selectedItems[0] ?? quickPick.activeItems[0];
@@ -137,7 +153,16 @@ export class TaskList implements vscode.Disposable {
     quickPick.show();
   }
 
-  /** Handles accepting an entry: closes the list, then runs the task or opens VS Code's Run Task picker. */
+  /** Ends the "Loading tasks" state: the open list, if any, shows the view from now on. */
+  finishLoading(): void {
+    this.loading = false;
+    const quickPick = this.open?.quickPick;
+    if (quickPick) {
+      this.render(quickPick, this.services.view);
+    }
+  }
+
+  /** Handles accepting an entry: closes the list, then runs the task or opens VS Code's Run Task picker. "Loading tasks" does nothing. */
   async accept(item: TaskPickItem): Promise<void> {
     if (item.type === 'task') {
       this.hide();
@@ -190,7 +215,8 @@ export class TaskList implements vscode.Disposable {
   private render(quickPick: vscode.QuickPick<TaskPickItem>, view: TaskView): void {
     const active = quickPick.activeItems[0];
     const activeId = active?.type === 'task' ? active.task.entry.id : undefined;
-    const items = buildPickItems(view);
+    const items = this.loading ? buildLoadingItems() : buildPickItems(view);
+    quickPick.busy = this.loading;
     quickPick.items = items;
     const same = activeId === undefined ? undefined : items.find((i) => i.type === 'task' && i.task.entry.id === activeId);
     if (same) {
@@ -205,6 +231,7 @@ export class TaskList implements vscode.Disposable {
       return;
     }
     this.open = undefined;
+    this.loading = false;
     open.listeners.dispose();
     open.quickPick.dispose();
   }

@@ -16,7 +16,6 @@ import {
   readText,
   ReadFileStub,
   RecordingMemento,
-  type ServicesContext,
   sleep,
   type Stubs,
   tasksJsonUri,
@@ -646,9 +645,9 @@ class HeldHistoryMemento extends RecordingMemento {
 
 /** The services' drain promise (TB-31). Fails the test when the services don't offer one. */
 function drainedOf(services: TaskBarServices): Promise<void> {
-  const drained: unknown = 'drained' in services ? services.drained : undefined;
+  const { drained } = services;
   assert.ok(drained instanceof Promise, 'the services should offer a `drained` promise for deactivate() to return');
-  return Promise.resolve(drained).then(() => undefined);
+  return drained;
 }
 
 describe('services: history writes queued when the services are disposed', function () {
@@ -764,16 +763,6 @@ describe('services: history writes queued when the services are disposed', funct
     const SLACK_MS = 1000;
 
     /**
-     * `createServices` with the options parameter TB-31 adds for the shutdown budget. Typed here so this file compiles
-     * before the parameter exists; an older `createServices` ignores the options and keeps its own budget.
-     */
-    const createWithOptions = createServices as (
-      context: ServicesContext,
-      core: CoreFunctions,
-      options: { shutdownBudgetMs: number },
-    ) => TaskBarServices;
-
-    /**
      * Services with a `BUDGET_MS` budget on a memento whose history write for alpha `build` never ends (until teardown),
      * disposed while that write hangs. Resolves with the services and when they were disposed.
      */
@@ -781,7 +770,7 @@ describe('services: history writes queued when the services are disposed', funct
       const memento = new HeldHistoryMemento();
       harness.stubs.onRestore(() => memento.release());
       const builds = harness.core.viewInputs.length;
-      const services = createWithOptions(fakeContext(memento), harness.core, { shutdownBudgetMs: BUDGET_MS });
+      const services = createServices(fakeContext(memento), harness.core, { shutdownBudgetMs: BUDGET_MS });
       try {
         await services.ready;
         await waitFor(() => harness.core.viewInputs.length > builds, LOAD_TIMEOUT_MS, 'the services should build a first view');

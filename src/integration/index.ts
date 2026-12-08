@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { CONFIG_SECTION, OUTPUT_CHANNEL_NAME } from '../constants';
 import type { CoreFunctions, TaskBarServices } from '../contracts';
 import { parseTaskFile } from '../core/parse';
+import { settleWithin, SHUTDOWN_BUDGET_MS } from '../core/shutdown';
 import { buildView } from '../core/view';
 import {
   emptyView,
@@ -28,11 +29,19 @@ import { addPin, readHistory, readPins, recordStart, removePin } from './storedS
 import { displayName, listTaskFiles, readTaskFile, TASKS_JSON_PATH, type TaskFileLocation } from './taskFiles';
 import { isWorkspaceFileEvent, workspaceFileWatch } from './watchPattern';
 
+/** What a caller may change about the services. */
+export interface ServicesOptions {
+  /** How long `drained` waits for history writes after `dispose()`. Defaults to `SHUTDOWN_BUDGET_MS`. */
+  shutdownBudgetMs?: number;
+}
+
 /** Creates the services and starts the first load. `core` defaults to section A's functions. */
 export function createServices(
   context: Pick<vscode.ExtensionContext, 'workspaceState' | 'subscriptions'>,
   core: CoreFunctions = { parseTaskFile, buildView },
+  options: ServicesOptions = {},
 ): TaskBarServices {
+  const shutdownBudgetMs = options.shutdownBudgetMs ?? SHUTDOWN_BUDGET_MS;
   const memento = context.workspaceState;
   const log = createLogger(vscode.window.createOutputChannel(OUTPUT_CHANNEL_NAME, { log: true }));
   const emitter = new vscode.EventEmitter<TaskView>();
@@ -47,6 +56,9 @@ export function createServices(
   // What the next load must re-read. Files with no cached entries are always read.
   const dirty = new Set<string>();
   let rereadAll = true;
+  // The file keys the load that is reading right now covers. `dirty` is cleared when a load starts, so only this
+  // tells that a change is still on its way to the entries.
+  let reading = new Set<string>();
 
   const executions = new Set<vscode.TaskExecution>(vscode.tasks.taskExecutions);
 
@@ -69,9 +81,37 @@ export function createServices(
     return dirty.size > 0 || rereadAll ? loadNow() : queue;
   }
 
+  /**
+   * Resolves when no change observed so far is still on its way to the entries of folder `key`. A change waiting for
+   * its debounce is loaded now; one already being read is awaited. A folder no change touches doesn't wait at all.
+   */
+  function settleFolder(key: string): Promise<void> {
+    if (dirty.has(key) || rereadAll) {
+      return loadNow();
+    }
+    return reading.has(key) ? queue : Promise.resolve();
+  }
+
+  /**
+   * The entry with the id of `entry` as the task files have it now, after the observed changes of its folder have
+   * landed. Undefined when the task is gone or hidden.
+   */
+  async function currentEntry(entry: TaskEntry): Promise<TaskEntry | undefined> {
+    await settleFolder(entry.folderKey);
+    const current = allEntries().find((candidate) => candidate.id === entry.id);
+    return current?.hidden ? undefined : current;
+  }
+
+  /** Why a task can't run or be unpinned from a stale row: it is hidden in the task files now, or gone from them. */
+  function missingReason(entry: TaskEntry): string {
+    const known = allEntries().find((candidate) => candidate.id === entry.id);
+    return known?.hidden ? 'it is hidden in the task files now' : 'it is no longer in the task files';
+  }
+
   const runner = new TaskRunner(log, {
     entries: allEntries,
     folderName: (key) => folderInfos().find((folder) => folder.key === key)?.name ?? key,
+    folders: folderInfos,
     settle: settleEntries,
   });
 
@@ -176,6 +216,7 @@ export function createServices(
       files = listTaskFiles();
       forgetRemovedFiles();
       const toRead = files.filter((file) => readAll || marked.has(file.key) || !entriesByKey.has(file.key));
+      reading = new Set(toRead.map((file) => file.key));
       await Promise.all(
         toRead.map(async (file) => {
           entriesByKey.set(file.key, await loadFile(file));
@@ -186,6 +227,8 @@ export function createServices(
       }
     } catch (error) {
       log.error('Could not build the task view', error);
+    } finally {
+      reading = new Set();
     }
   }
 
@@ -254,15 +297,16 @@ export function createServices(
 
   // Every history write runs on this chain, so two writes never interleave their read and write.
   let historyQueue: Promise<void> = Promise.resolve();
+  // Writes accepted and not finished yet, for the shutdown log line.
+  let pendingWrites = 0;
   /**
    * Records a start of task `id`. Keeps the history of loaded tasks and of files whose last read can't be trusted.
-   * A `replayed` start was held first, so it never overwrites a newer stored time.
+   * A `replayed` start was held first, so it never overwrites a newer stored time. A write accepted before
+   * `dispose()` still runs: `drained` waits for it.
    */
   function enqueueHistoryWrite(id: string, startedAt: number, replayed = false): Promise<void> {
+    pendingWrites++;
     const result = historyQueue.then(async () => {
-      if (disposed) {
-        return;
-      }
       try {
         const known = loadedIds();
         const keep = historyIdsToKeep(Object.keys(readHistory(memento)), known, unconfirmedKeys());
@@ -270,6 +314,8 @@ export function createServices(
       } catch (error) {
         // The chain must never reject, or every later write would wait behind it for nothing.
         log.error('Could not save the task history', error);
+      } finally {
+        pendingWrites--;
       }
     });
     historyQueue = result;
@@ -281,6 +327,9 @@ export function createServices(
 
   /** A task started. Records it in the history when it is one of ours, then rebuilds the view. */
   function recordHistory(execution: vscode.TaskExecution): void {
+    if (disposed) {
+      return;
+    }
     const id = entryIdOfTask(execution.task);
     if (id === undefined) {
       debouncer.schedule();
@@ -304,6 +353,9 @@ export function createServices(
    * stays held while a reload is outstanding, since that reload may know it; otherwise it isn't one of ours.
    */
   async function replayHeldStarts(): Promise<void> {
+    if (disposed) {
+      return;
+    }
     const starts = startBuffer.release(loadedIds(), reloadOutstanding());
     if (starts.length === 0) {
       return;
@@ -376,6 +428,24 @@ export function createServices(
     }
   }
 
+  // Resolves once `dispose()` has let the accepted history writes finish, or given up on them.
+  let markDrained: () => void = () => undefined;
+  const drained = new Promise<void>((resolve) => {
+    markDrained = resolve;
+  });
+
+  /**
+   * Waits for the history writes accepted before `dispose()`, for at most the shutdown budget, then closes the log.
+   * The log stays open until then so a write that fails, or the budget line, still reaches the channel.
+   */
+  async function shutDown(): Promise<void> {
+    if (pendingWrites > 0 && (await settleWithin(historyQueue, shutdownBudgetMs)) === 'timedOut') {
+      log.warn(`Stopped waiting for history writes after ${shutdownBudgetMs} ms: ${pendingWrites} left unsaved`);
+    }
+    log.dispose();
+    markDrained();
+  }
+
   const services: TaskBarServices = {
     get view() {
       return view;
@@ -397,7 +467,16 @@ export function createServices(
         currentFolderKey(),
       );
     },
-    run: (entry) => runner.run(entry),
+    async run(entry) {
+      const current = await currentEntry(entry);
+      if (!current) {
+        const message = `Can't run "${entry.label}": ${missingReason(entry)}.`;
+        log.warn(message);
+        void vscode.window.showWarningMessage(message);
+        return;
+      }
+      await runner.run(current);
+    },
     goToDefinition: (entry) => openEntry(entry, 'label'),
     revealPinComment: (entry) => openEntry(entry, 'pinComment'),
     async pin(entry) {
@@ -405,9 +484,17 @@ export function createServices(
       await loadNow();
     },
     async unpin(entry) {
+      // The row may be older than a saved change: look at the pin source the task has now. A comment pin is
+      // removed by editing the file, so open the comment and leave the stored pin alone.
+      const current = await currentEntry(entry);
+      if (current?.pinComment) {
+        await openEntry(current, 'pinComment');
+        return;
+      }
       await removePin(memento, entry.id);
       await loadNow();
     },
+    drained,
     dispose() {
       if (disposed) {
         return;
@@ -419,7 +506,7 @@ export function createServices(
       }
       watchers = [];
       emitter.dispose();
-      log.dispose();
+      void shutDown();
     },
   };
   context.subscriptions.push(services);

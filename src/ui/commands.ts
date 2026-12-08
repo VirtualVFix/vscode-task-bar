@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { COMMANDS } from '../constants';
 import type { TaskBarServices } from '../contracts';
+import { unpinCandidates } from '../core/view';
 import type { TaskEntry, TaskItem, TaskView } from '../model';
 import { rowIconPath, type TaskList } from './quickPick';
 import { allItems, displayName, groupLabel, pinAction } from './text';
@@ -37,9 +38,17 @@ function describeArg(arg: unknown): string {
   }
 }
 
-/** True when a comment in the task file pins the task, so unpinning means editing the file. */
+/** The task row with this id in the latest view, or undefined when it is gone. Pins the scope hides count too. */
+function findItem(view: TaskView, id: string): TaskItem | undefined {
+  return allItems(view).find((item) => item.entry.id === id) ?? unpinCandidates(view).find((candidate) => candidate.task.entry.id === id)?.task;
+}
+
+/**
+ * True when a comment in the task file pins the task, so unpinning means editing the file. The services look again
+ * when the unpin runs, in case a saved change is still loading.
+ */
 function isCommentPin(view: TaskView, entry: TaskEntry): boolean {
-  const item = allItems(view).find((i) => i.entry.id === entry.id);
+  const item = findItem(view, entry.id);
   return item ? pinAction(item) === 'revealPinComment' : entry.pinComment !== undefined;
 }
 
@@ -48,15 +57,10 @@ async function unpinOrReveal(services: TaskBarServices, entry: TaskEntry): Promi
   await (isCommentPin(services.view, entry) ? services.revealPinComment(entry) : services.unpin(entry));
 }
 
-/** The task row with this id in the latest view, or undefined when it is gone. */
-function findItem(view: TaskView, id: string): TaskItem | undefined {
-  return allItems(view).find((item) => item.entry.id === id);
-}
-
-/** Asks which task to pin or unpin. Resolves to undefined when the user cancels. */
-async function pickTask(view: TaskView, pinned: boolean, placeHolder: string): Promise<TaskItem | undefined> {
+/** Asks which unpinned task to pin. Resolves to undefined when the user cancels. */
+async function pickToPin(view: TaskView, placeHolder: string): Promise<TaskItem | undefined> {
   const choices: TaskChoice[] = view.groups.flatMap((group) =>
-    (pinned ? group.pinned : group.unpinned).map((task) => ({
+    group.unpinned.map((task) => ({
       label: displayName(task),
       ...(view.showGroupHeaders ? { description: groupLabel(group) } : {}),
       ...rowIconPath(task),
@@ -65,6 +69,29 @@ async function pickTask(view: TaskView, pinned: boolean, placeHolder: string): P
   );
   const picked = await vscode.window.showQuickPick(choices, { placeHolder, matchOnDescription: true });
   return picked?.task;
+}
+
+/**
+ * Asks which pinned task to unpin: the pins of the scope, then the visible pins of other folders, which carry their
+ * folder name. Resolves to undefined when the user cancels.
+ */
+async function pickToUnpin(view: TaskView, placeHolder: string): Promise<TaskItem | undefined> {
+  const inScope = new Set(allItems(view).map((item) => item.entry.id));
+  const choices: TaskChoice[] = unpinCandidates(view).map(({ task, folder }) => ({
+    label: displayName(task),
+    // A pin outside the scope always says its folder: nothing else in the list does.
+    ...(view.showGroupHeaders || !inScope.has(task.entry.id) ? { description: folder.name.trim() || 'Folder' } : {}),
+    ...rowIconPath(task),
+    task,
+  }));
+  const picked = await vscode.window.showQuickPick(choices, { placeHolder, matchOnDescription: true });
+  return picked?.task;
+}
+
+/** True for a settled `ready`, false when it is still pending after a turn of the event loop. A rejection counts as settled. */
+async function isSettled(ready: Promise<void>): Promise<boolean> {
+  const pending = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0));
+  return Promise.race([ready.then(() => true, () => true), pending]);
 }
 
 /**
@@ -117,7 +144,14 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
 
   return {
     [COMMANDS.showTasks]: async () => {
-      list.show();
+      // Opens at once. Before the first load ends the list says so and does nothing, then fills in.
+      if (await isSettled(services.ready)) {
+        list.show();
+        return;
+      }
+      list.show({ loading: true });
+      await settled();
+      list.finishLoading();
     },
     [COMMANDS.refresh]: () => services.refresh(),
     [COMMANDS.pinTask]: async () => {
@@ -129,7 +163,7 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
         void vscode.window.showInformationMessage(total === 0 ? 'No tasks found.' : 'All tasks are pinned.');
         return;
       }
-      const task = await pickTask(view, false, 'Select a task to pin');
+      const task = await pickToPin(view, 'Select a task to pin');
       const latest = task && latestPicked(COMMANDS.pinTask, task);
       if (latest) {
         await services.pin(latest.entry);
@@ -138,11 +172,11 @@ export function createCommandHandlers(deps: CommandDeps): Record<string, Command
     [COMMANDS.unpinTask]: async () => {
       await settled();
       const view = services.view;
-      if (!allItems(view).some((i) => i.pinned)) {
+      if (unpinCandidates(view).length === 0) {
         void vscode.window.showInformationMessage('No pinned tasks.');
         return;
       }
-      const task = await pickTask(view, true, 'Select a task to unpin');
+      const task = await pickToUnpin(view, 'Select a task to unpin');
       const latest = task && latestPicked(COMMANDS.unpinTask, task);
       if (latest) {
         await unpinOrReveal(services, latest.entry);
