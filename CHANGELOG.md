@@ -15,6 +15,7 @@ All notable changes to Task Bar are listed here, newest first.
 - A task entry in `tasks` that isn't an object no longer erases the `recent` start times of the tasks around it.
 - `Task Bar: Show Tasks` opens at once with a "Loading tasks..." row while the task files are still being read, and Enter on that row does nothing. Before, Enter could open VS Code's own Run Task picker.
 - Unpin keeps the pin from the list when a file you just saved gave the task a comment pin. It opens the file at the comment instead.
+- Go to Definition follows a task you just moved in a saved file, and says so when the task is gone or hidden now.
 - Open the pin comment follows a comment you just moved or deleted, and says so when there is none. In the list, when the comment is gone and the task still has a pin from the list, the button removes that pin like Unpin.
 - The `recent` order keeps a task you started just before closing the window.
 - `Task Bar: Unpin Task...` also lists the pinned buttons of other folders when `taskBar.scope` is `current`, with their folder name.

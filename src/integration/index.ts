@@ -102,12 +102,23 @@ export function createServices(
     return current?.hidden ? undefined : current;
   }
 
+  /**
+   * Like `currentEntry`, for opening a file instead of running: a task that was already hidden when `entry` was
+   * taken (asked for by id) still opens, and only a task hidden since a row was drawn counts as gone. Undefined
+   * when the task is gone, or became hidden.
+   */
+  async function currentEntryToOpen(entry: TaskEntry): Promise<TaskEntry | undefined> {
+    await settleFolder(entry.folderKey);
+    const current = loadedEntry(entry.id);
+    return current?.hidden && !entry.hidden ? undefined : current;
+  }
+
   /** The loaded entry with `id`, hidden or not. */
   function loadedEntry(id: string): TaskEntry | undefined {
     return allEntries().find((candidate) => candidate.id === id);
   }
 
-  /** Why a task from a stale row can't run: it is hidden in the task files now, or gone from them. */
+  /** Why a task from a stale row can't be used: it is hidden in the task files now, or gone from them. */
   function missingReason(entry: TaskEntry): string {
     return loadedEntry(entry.id)?.hidden ? 'it is hidden in the task files now' : 'it is no longer in the task files';
   }
@@ -486,11 +497,19 @@ export function createServices(
       }
       await runner.run(current);
     },
-    goToDefinition: (entry) => openEntry(entry, 'label'),
+    async goToDefinition(entry) {
+      // The row may be older than a saved change: open the label where it is now, or say the task is gone.
+      const current = await currentEntryToOpen(entry);
+      if (!current) {
+        void vscode.window.showInformationMessage(`Can't go to the definition of "${entry.label}": ${missingReason(entry)}.`);
+        return;
+      }
+      await openEntry(current, 'label');
+    },
     async revealPinComment(entry) {
       // The row may be older than a saved change: open the comment where it is now, or say the task or the comment
       // is gone. A row that never had a pin comment opens nothing, without a message.
-      const current = await currentEntry(entry);
+      const current = await currentEntryToOpen(entry);
       if (!current) {
         void vscode.window.showInformationMessage(`Can't open the pin comment of "${entry.label}": ${missingReason(entry)}.`);
         return;
