@@ -683,19 +683,37 @@ describe('services: history writes queued when the services are disposed', funct
     await harness.teardown();
   });
 
-  /** Starts a short test-source task `name` in `folder`. Resolves with the time its start event arrived. */
+  /**
+   * Starts a short test-source task `name` in `folder`. Resolves with the time its start event arrived, once the task
+   * has also ended. Waiting for the end matters: VS Code names an execution by the task's definition alone, so a task
+   * with the same definition that starts while the first one's execution is still known reuses that execution, and its
+   * start event then carries the first task's name.
+   */
   async function startSeen(folder: vscode.WorkspaceFolder, name: string): Promise<number> {
     let seenAt: number | undefined;
-    const listener = vscode.tasks.onDidStartTask((event) => {
-      if (event.execution.task.name === name && event.execution.task.source === 'taskBarTestSource' && seenAt === undefined) {
-        seenAt = Date.now();
-      }
-    });
+    let ended = false;
+    const isIt = (execution: vscode.TaskExecution) => execution.task.name === name && execution.task.source === 'taskBarTestSource';
+    const listeners = [
+      vscode.tasks.onDidStartTask((event) => {
+        if (isIt(event.execution) && seenAt === undefined) {
+          seenAt = Date.now();
+        }
+      }),
+      vscode.tasks.onDidEndTask((event) => {
+        if (isIt(event.execution)) {
+          ended = true;
+        }
+      }),
+    ];
     try {
       await vscode.tasks.executeTask(new vscode.Task({ type: 'process' }, folder, name, 'taskBarTestSource', new vscode.ProcessExecution('node', ['-e', '']), []));
-      return await waitFor(() => seenAt, RUN_TIMEOUT_MS, `${name} should start`);
+      const startedAt = await waitFor(() => seenAt, RUN_TIMEOUT_MS, `${name} should start`);
+      await waitFor(() => ended, RUN_TIMEOUT_MS, `${name} should end`);
+      return startedAt;
     } finally {
-      listener.dispose();
+      for (const listener of listeners) {
+        listener.dispose();
+      }
     }
   }
 
