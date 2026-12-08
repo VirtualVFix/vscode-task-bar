@@ -5,16 +5,20 @@ import { taskId, type TaskEntry } from '../../../src/model';
 import {
   alpha,
   beta,
+  callWhileTaskFileKeepsChanging,
   CHANGE_TIMEOUT_MS,
   fakeTask,
   Harness,
   HeldTaskFile,
+  InfoMessageStub,
   keyOf,
   ReadFileStub,
   readText,
   sleep,
   tasksJsonUri,
   waitFor,
+  withNoteAppended,
+  withTaskHidden,
 } from './helpers';
 
 describe('services: fetchTasks cache', () => {
@@ -498,6 +502,64 @@ describe('services: fetchTasks cache', () => {
         assert.ok(fetches >= 2, `the run should have looked up the VS Code tasks again after the stale look, fetches: ${fetches}`);
         assert.deepEqual(executed, [shellBuild], 'the run should use the definition of the third change, never the second');
       });
+    });
+  });
+
+  // A change lands during every read the run waits for, so the settle stops at its bound with a change still on its
+  // way. The entries the run has may be outdated already: it runs nothing and asks the user to run the task again.
+  describe('TB-03: a run while the task file keeps changing', function () {
+    this.timeout(90000);
+
+    const keptChanging = 'Didn\'t run "build": its task file kept changing. Run it again.';
+
+    /** The changes: the first hides alpha build, the next ones only add a comment line. */
+    const hidingFirst = (text: string, n: number): string => (n === 1 ? withTaskHidden(text, 'build') : withNoteAppended(text, n));
+
+    /**
+     * Services with at most two settle rounds run alpha build from the first load while `change` keeps alpha's
+     * tasks.json changing. Every fetch returns alpha build. Resolves once the run is done.
+     */
+    async function runWhileChanging(change: (text: string, n: number) => string): Promise<{ info: InfoMessageStub }> {
+      harness.stubs.replace(vscode.tasks, 'fetchTasks', (_filter?: vscode.TaskFilter) => {
+        fetches++;
+        return Promise.resolve([fakeTask('build', 'Workspace', alpha())]);
+      });
+      const { services } = await harness.startLoaded(harness.memento, harness.core, { maxSettleRounds: 2 });
+      const entry = harness.core.entry(buildId());
+      assert.ok(entry && !entry.hidden, 'the first load should have alpha build, visible');
+      const info = new InfoMessageStub(harness.stubs);
+      const outcome = await callWhileTaskFileKeepsChanging(harness, alpha(), change, () => services.run(entry));
+      assert.ok(outcome.resolvedWhileChanging, `the run should stop waiting at the bound (${outcome.changesBeforeResolve} changes saved)`);
+      return { info };
+    }
+
+    it('TB-03: with maxSettleRounds 2, a run whose task the first of the changes hid runs nothing', async () => {
+      await runWhileChanging(hidingFirst);
+      assert.deepEqual(executed, [], 'a run whose task file kept changing should run nothing');
+    });
+
+    it('TB-03: with maxSettleRounds 2, a run whose task the first of the changes hid says the task file kept changing', async () => {
+      const { info } = await runWhileChanging(hidingFirst);
+      assert.deepEqual(info.messages, [keptChanging]);
+      assert.deepEqual(harness.window.warningMessages, [], 'no warning message');
+    });
+
+    it('TB-03: with maxSettleRounds 2, a run while changes that leave the task as it is keep coming runs nothing', async () => {
+      await runWhileChanging(withNoteAppended);
+      assert.deepEqual(executed, [], 'a run whose task file kept changing should run nothing');
+    });
+
+    it('TB-03: with maxSettleRounds 2, a run while changes that leave the task as it is keep coming says the task file kept changing', async () => {
+      const { info } = await runWhileChanging(withNoteAppended);
+      assert.deepEqual(info.messages, [keptChanging]);
+      assert.deepEqual(harness.window.warningMessages, [], 'no warning message');
+    });
+
+    it('TB-03: with maxSettleRounds 2, a run that hits the bound writes one info line naming the folder', async () => {
+      await runWhileChanging(withNoteAppended);
+      const key = keyOf(alpha());
+      const lines = harness.window.linesWith('info', key);
+      assert.equal(lines.length, 1, `one info line should name ${key}: ${JSON.stringify(harness.window.lines)}`);
     });
   });
 

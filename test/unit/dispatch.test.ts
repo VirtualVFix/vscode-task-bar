@@ -152,8 +152,11 @@ class FakeHost implements DispatchHost<FakeTask> {
 class FakeContext {
   list: TaskEntry[];
 
-  /** Answers `settle`. Defaults to no pending reload. Tests replace it to model the debounced reload of a task file. */
-  onSettle: () => PromiseLike<void> = () => Promise.resolve();
+  /**
+   * Answers `settle`. Defaults to no pending reload. Tests replace it to model the debounced reload of a task file,
+   * or a settle that stopped at its bound with a change still pending, which resolves `false`.
+   */
+  onSettle: () => PromiseLike<boolean | void> = () => Promise.resolve();
   settleCalls = 0;
   /** The folder key of each `settle` call, in order. */
   readonly settledKeys: (string | undefined)[] = [];
@@ -169,7 +172,8 @@ class FakeContext {
   settle(folderKey?: string): PromiseLike<void> {
     this.settleCalls++;
     this.settledKeys.push(folderKey);
-    return this.onSettle();
+    // Typed as `DispatchContext.settle` is until it reports the bound; the `false` it resolves reaches the dispatcher as is.
+    return this.onSettle() as PromiseLike<void>;
   }
 
   folderName(key: string): string {
@@ -670,6 +674,47 @@ describe('dispatch: TB-03 a folder that changes while a run waits', () => {
       fetchNumber(pending, 1).resolve([stale()]);
       await run;
       assert.deepEqual(context.settledKeys, [A], 'the retry should settle the folder of the entry it runs');
+    });
+
+    // A settle that stops at its bound leaves a change of the folder on its way: the entries the retry would read may
+    // already be outdated, so it runs nothing and asks the user to run the task again.
+    const keptChanging = 'Didn\'t run "build": its task file kept changing. Run it again.';
+
+    /** Starts a run of alpha `build` whose first fetch goes stale and whose retry's settle stops at its bound. */
+    async function runWhoseRetryHitsTheBound() {
+      const made = pendingRun();
+      const { host, context, dispatcher, build, pending } = made;
+      host.tasks = [fresh()];
+      context.onSettle = () => Promise.resolve(false);
+      const run = dispatcher.run(build);
+      await until(() => host.fetches === 1, 'the run should fetch');
+      dispatcher.dropFolder(A);
+      fetchNumber(pending, 1).resolve([stale()]);
+      await run;
+      return made;
+    }
+
+    it('TB-03 runs nothing when the retry\'s settle stops at its bound', async () => {
+      const { host } = await runWhoseRetryHitsTheBound();
+      assert.deepEqual(tags(host.executed), [], 'a run whose folder kept changing ran');
+    });
+
+    it('TB-03 tells the user the task file kept changing when the retry\'s settle stops at its bound', async () => {
+      const { host } = await runWhoseRetryHitsTheBound();
+      assert.deepEqual(host.shown, [keptChanging]);
+    });
+
+    it('TB-03 counts a retry\'s settle that resolves true as settled', async () => {
+      const { host, context, dispatcher, build, pending } = pendingRun();
+      host.tasks = [fresh()];
+      context.onSettle = () => Promise.resolve(true);
+      const run = dispatcher.run(build);
+      await until(() => host.fetches === 1, 'the run should fetch');
+      dispatcher.dropFolder(A);
+      fetchNumber(pending, 1).resolve([stale()]);
+      await run;
+      assert.deepEqual(tags(host.executed), ['fresh build']);
+      assert.deepEqual(host.shown, []);
     });
 
     it('TB-03 does not wait for a reload on a run whose folder did not change', async () => {

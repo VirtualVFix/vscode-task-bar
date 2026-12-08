@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { COMMANDS, STATE_KEYS, VSCODE_RUN_TASK_COMMAND } from '../../../src/constants';
 import type { CoreFunctions, TaskBarServices } from '../../../src/contracts';
 import { parseTaskFile } from '../../../src/core/parse';
-import { buildView } from '../../../src/core/view';
+import { buildView, unpinCandidates } from '../../../src/core/view';
 import { emptyView, taskId, type TaskItem, type TaskView } from '../../../src/model';
 import { createCommandHandlers, resolveTaskArg, type CommandHandler } from '../../../src/ui/commands';
 import { TaskList, type TaskPickItem } from '../../../src/ui/quickPick';
@@ -179,6 +179,11 @@ function withRenamed(text: string, label: string): string {
   const needle = `"label": "${label}"`;
   assert.ok(text.includes(needle), `the task file should have a task labeled ${label}`);
   return text.replace(needle, `"label": "${label} renamed"`);
+}
+
+/** True for an object with a string `label`, as a picker row has. */
+function isPickItem(value: unknown): value is vscode.QuickPickItem {
+  return typeof value === 'object' && value !== null && 'label' in value && typeof value.label === 'string';
 }
 
 /** Fails when an editor shows `file`: nothing should have opened it. */
@@ -1257,6 +1262,76 @@ describe('ui commands', () => {
             await assertFileNotOpened(file);
           });
         }
+      }
+    });
+
+    // Unlike the describe above, nothing is pending when the pick comes: the reload of the saved change has already
+    // ended and dropped the picked task from the view. The user still learns why nothing was unpinned.
+    describe('a task the reload hid or removed while the Unpin Task picker was open (real services)', function () {
+      this.timeout(30000);
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      const alphaLongId = (): string => taskId(keyOf(alpha()), 'long');
+
+      /** True when the view offers task `id` neither as a row nor as a pin to unpin. */
+      const dropped = (taskView: TaskView, id: string): boolean =>
+        viewItemOf(taskView, id) === undefined && !unpinCandidates(taskView).some((candidate) => candidate.task.entry.id === id);
+
+      /**
+       * Real services with alpha `long` pinned in workspace state. Opens Unpin Task; while the picker is open, saves
+       * `edit` of alpha's tasks.json and waits until the reload has published a view without `long`, then picks `long`
+       * from the rows the picker was opened with. Resolves once the command is done.
+       */
+      async function pickLongAfterReload(edit: (text: string) => string): Promise<{ file: vscode.Uri; info: InfoMessageStub }> {
+        const services = await startRealServices(harness, [alphaLongId()]);
+        assert.equal(viewItemOf(services.view, alphaLongId())?.pinSource, 'state', 'alpha long should start pinned from the UI');
+        list = new TaskList(services);
+        const handlers = createCommandHandlers({ services, list });
+        const info = new InfoMessageStub(harness.stubs);
+        const file = tasksJsonUri(alpha());
+        const edited = edit(await readText(file.fsPath));
+        const target: { showQuickPick: (...args: never[]) => unknown } = vscode.window;
+        const replaced = target.showQuickPick;
+        target.showQuickPick = async (items: unknown): Promise<unknown> => {
+          const resolved: unknown = await items;
+          const offered = Array.isArray(resolved) ? resolved.filter(isPickItem) : [];
+          const picked = offered.find((i) => i.label.includes('long'));
+          assert.ok(picked, 'the picker should offer alpha long');
+          await harness.files.write(file.fsPath, edited);
+          await waitFor(() => dropped(services.view, alphaLongId()), 'the reload should drop alpha long from the view', REAL_TIMEOUT_MS);
+          return picked;
+        };
+        harness.stubs.onRestore(() => {
+          target.showQuickPick = replaced;
+        });
+        await handler(handlers, COMMANDS.unpinTask)();
+        return { file, info };
+      }
+
+      const edits: { what: string; edit: (text: string) => string; reason: string }[] = [
+        { what: 'hid', edit: (text) => withTaskHidden(text, 'long'), reason: 'it is hidden in the task files now' },
+        { what: 'removed', edit: (text) => withRenamed(text, 'long'), reason: 'it is no longer in the task files' },
+      ];
+
+      for (const { what, edit, reason } of edits) {
+        it(`TB-15: Unpin Task keeps the stored pin of a task the reload ${what} while the picker was open`, async () => {
+          await pickLongAfterReload(edit);
+          assert.deepEqual(storedPins(harness.memento), [alphaLongId()]);
+        });
+
+        it(`TB-15: Unpin Task says why it can't unpin a task the reload ${what} while the picker was open`, async () => {
+          const { info } = await pickLongAfterReload(edit);
+          assert.deepEqual(info.messages, [`Can't unpin "long": ${reason}.`]);
+        });
       }
     });
   });

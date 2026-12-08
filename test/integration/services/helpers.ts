@@ -836,6 +836,65 @@ export class HeldTaskFile {
   }
 }
 
+/** `text` with comment line `n` appended: a change that leaves every task as it is. */
+export function withNoteAppended(text: string, n: number): string {
+  return `${text}\n// Note ${n}, saved while the file keeps changing.`;
+}
+
+/** How a call went while its task file kept changing. */
+export interface KeptChangingCall {
+  /** Whether the call resolved while changes still came, rather than only after the reads stopped being held. */
+  readonly resolvedWhileChanging: boolean;
+  /** Changes saved before the call resolved, the first one included. */
+  readonly changesBeforeResolve: number;
+}
+
+/**
+ * Keeps the tasks.json of `folder` changing while `call` waits. Saves `change(text, 1)` and holds its reload, starts
+ * `call()`, then saves `change(text, n)` during each held read before letting that read go on, until the call resolves
+ * or `maxChanges` are saved. Then lets the reads go on and waits for the call. Start the services first: their first
+ * load must not be held.
+ */
+export async function callWhileTaskFileKeepsChanging(
+  harness: Harness,
+  folder: vscode.WorkspaceFolder,
+  change: (text: string, n: number) => string,
+  call: () => Promise<void>,
+  maxChanges = 9,
+  hangMs = 5000,
+): Promise<KeptChangingCall> {
+  const held = new HeldTaskFile(harness, folder);
+  let changes = 1;
+  /** The next text, failing when the change leaves the file as it is: no file event would come. */
+  const next = (text: string): string => {
+    const changed = change(text, changes);
+    if (changed === text) {
+      throw new Error(`change ${changes} should change ${held.uri.fsPath}`);
+    }
+    return changed;
+  };
+  let text = next(await held.text());
+  await held.saveAndHoldReload(text);
+  const at: { changes?: number } = {};
+  const pending = call().then(() => {
+    at.changes = changes;
+  });
+  while (at.changes === undefined && changes < maxChanges) {
+    changes++;
+    text = next(text);
+    await held.saveAndObserve(text);
+    const readsBefore = held.readCount;
+    held.releaseAndHoldNext();
+    await waitFor(() => at.changes !== undefined || held.readCount > readsBefore, CHANGE_TIMEOUT_MS, 'the call should resolve or read the file again');
+    // Every reader of the file starts its next read about now; let the services under test start theirs.
+    await sleep(300);
+  }
+  const resolvedWhileChanging = at.changes !== undefined || (await Promise.race([pending.then(() => true), sleep(hangMs).then(() => false)]));
+  held.release();
+  await pending;
+  return { resolvedWhileChanging, changesBeforeResolve: at.changes ?? changes };
+}
+
 /** Replaces `showInformationMessage`, recording the text of every message. */
 export class InfoMessageStub {
   /** Text of every information message shown. */

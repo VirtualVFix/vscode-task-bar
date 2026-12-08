@@ -4,16 +4,19 @@ import { STATE_KEYS } from '../../../src/constants';
 import { taskId } from '../../../src/model';
 import {
   alpha,
+  callWhileTaskFileKeepsChanging,
   CHANGE_TIMEOUT_MS,
   closeAllEditors,
   Harness,
   InfoMessageStub,
   keyOf,
+  type KeptChangingCall,
   ReadFileStub,
   readText,
   sleep,
   tasksJsonUri,
   waitFor,
+  withNoteAppended,
   withTaskHidden,
   withTaskObjectReplaced,
   withTaskRenamed,
@@ -195,6 +198,64 @@ describe('services: unpin of a row whose task is gone or hidden after a saved ch
       );
     });
   }
+});
+
+// A change lands during every read the unpin waits for, so the settle stops at its bound with a change still on its
+// way. The task may have gained a pin comment or gone in it: the unpin changes nothing and asks the user to try again.
+describe('services: unpin while the task file keeps changing', function () {
+  this.timeout(90000);
+  let harness: Harness;
+
+  beforeEach(async () => {
+    harness = new Harness();
+    await closeAllEditors();
+  });
+
+  afterEach(async () => {
+    await harness.teardown();
+  });
+
+  const storedPins = () => harness.memento.get<string[]>(STATE_KEYS.pins) ?? [];
+
+  /**
+   * Services with at most two settle rounds and alpha `long` pinned from the UI. Unpins `long` with its entry from the
+   * first load while comment lines keep being saved to alpha's tasks.json. Resolves once the unpin is done.
+   */
+  async function unpinWhileChanging(): Promise<{ info: InfoMessageStub; outcome: KeptChangingCall }> {
+    await harness.memento.update(STATE_KEYS.pins, [longId()]);
+    const { services } = await harness.startLoaded(harness.memento, harness.core, { maxSettleRounds: 2 });
+    const entry = harness.core.entry(longId());
+    assert.ok(entry && !entry.hidden, 'the first load should have alpha long, visible');
+    assert.equal(entry.pinComment, undefined, 'alpha long should have no pin comment');
+    const info = new InfoMessageStub(harness.stubs);
+    const outcome = await callWhileTaskFileKeepsChanging(harness, alpha(), withNoteAppended, () => services.unpin(entry));
+    return { info, outcome };
+  }
+
+  it('TB-15: with maxSettleRounds 2, an unpin resolves while changes still come', async () => {
+    const { outcome } = await unpinWhileChanging();
+    assert.ok(outcome.resolvedWhileChanging, `the unpin should stop waiting at the bound (${outcome.changesBeforeResolve} changes saved)`);
+  });
+
+  it('TB-15: with maxSettleRounds 2, an unpin that hits the bound keeps the stored pin', async () => {
+    await unpinWhileChanging();
+    assert.deepEqual(storedPins(), [longId()]);
+  });
+
+  it('TB-15: with maxSettleRounds 2, an unpin that hits the bound says the task file kept changing', async () => {
+    const { info } = await unpinWhileChanging();
+    assert.deepEqual(info.messages, ['Didn\'t unpin "long": its task file kept changing. Unpin it again.']);
+  });
+
+  it('TB-15: with maxSettleRounds 2, an unpin that hits the bound opens no editor', async () => {
+    await unpinWhileChanging();
+    await sleep(200);
+    assert.deepEqual(
+      vscode.window.visibleTextEditors.map((editor) => editor.document.uri.fsPath),
+      [],
+      'unpin should open nothing when it does nothing',
+    );
+  });
 });
 
 describe('services: stored state', () => {
