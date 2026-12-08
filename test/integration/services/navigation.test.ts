@@ -1,17 +1,22 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
+import { STATE_KEYS } from '../../../src/constants';
 import { taskId, WORKSPACE_FOLDER_KEY } from '../../../src/model';
 import {
   alpha,
   beta,
+  CHANGE_TIMEOUT_MS,
+  closeAllEditors,
   Harness,
   InfoMessageStub,
   keyOf,
   openFile,
+  ReadFileStub,
   readText,
   revertDirtyDocuments,
   sleep,
   tasksJsonUri,
+  waitFor,
   workspaceFileUri,
 } from './helpers';
 
@@ -219,5 +224,132 @@ describe('services: navigation in an unsaved task file', () => {
     const expected = locate(await readText(file.fsPath), '"label": "build"');
     await services.goToDefinition(entry);
     assert.deepEqual(cursorOf(vscode.window.activeTextEditor), { path: file.fsPath, ...expected });
+  });
+});
+
+describe('services: reveal pin comment of a row older than a saved change', function () {
+  this.timeout(30000);
+  let harness: Harness;
+
+  beforeEach(async () => {
+    harness = new Harness();
+    await closeAllEditors();
+  });
+
+  afterEach(async () => {
+    await harness.teardown();
+  });
+
+  const buildId = (): string => taskId(keyOf(alpha()), 'build');
+
+  /** The 0-based line of the pin comment right above alpha build in `text`, and where the comment starts on it. */
+  function buildPinComment(text: string): { line: number; character: number } {
+    const lines = text.split('\n');
+    // The comment is on the line right above the task object, which starts the line above the label.
+    const line = locate(text, '"label": "build"').line - 2;
+    const character = (lines[line] ?? '').indexOf('//');
+    assert.ok(line >= 0 && /^\s*\/\/\s*@tasks\.pin\s*$/.test(lines[line] ?? ''), 'alpha build should have a pin comment right above it');
+    return { line, character };
+  }
+
+  /** `text` with a plain comment line added above the pin comment of alpha build, which moves it one line down. */
+  function withBuildPinCommentMovedDown(text: string): string {
+    const lines = text.split('\n');
+    const { line, character } = buildPinComment(text);
+    lines.splice(line, 0, `${' '.repeat(character)}// A note that moves the pin comment one line down.`);
+    return lines.join('\n');
+  }
+
+  /** `text` without the pin comment above alpha build; the task stays. */
+  function withoutBuildPinComment(text: string): string {
+    const lines = text.split('\n');
+    lines.splice(buildPinComment(text).line, 1);
+    return lines.join('\n');
+  }
+
+  /** `text` with alpha build renamed, so no task has its id. */
+  function withBuildRenamed(text: string): string {
+    assert.ok(text.includes('"label": "build"'), 'alpha should have a task labeled build');
+    return text.replace('"label": "build"', '"label": "build renamed"');
+  }
+
+  /** `text` with alpha build hidden. */
+  function withBuildHidden(text: string): string {
+    assert.ok(text.includes('"label": "build",'), 'alpha should have a task labeled build');
+    return text.replace('"label": "build",', '"label": "build", "hide": true,');
+  }
+
+  /**
+   * Starts services with `pins` stored as UI pins and keeps alpha build's entry from the first load. Saves `edit` of
+   * alpha's tasks.json and holds the reload the change starts at its read, so the entries are still the old ones.
+   * Calls `revealPinComment` with the old entry then, releases the read 100 ms later and resolves once the call is done.
+   */
+  async function revealDuringPendingReload(
+    pins: readonly string[],
+    edit: (text: string) => string,
+  ): Promise<{ file: vscode.Uri; info: InfoMessageStub }> {
+    await harness.memento.update(STATE_KEYS.pins, [...pins]);
+    const { services } = await harness.startLoaded();
+    const stale = harness.core.entry(buildId());
+    assert.ok(stale?.pinComment, 'alpha build should start with a pin comment');
+    const file = tasksJsonUri(alpha());
+    const info = new InfoMessageStub(harness.stubs);
+    const reads = new ReadFileStub(harness.stubs);
+    reads.hold(file);
+    await harness.files.write(file.fsPath, edit(await readText(file.fsPath)));
+    await waitFor(() => reads.readsOf(file) > 0, CHANGE_TIMEOUT_MS, 'the change should start a held reload of the task file');
+    // Every watcher gets the same event; this margin lets the services under test start their own held read too.
+    await sleep(300);
+    assert.deepEqual(harness.core.entry(buildId())?.pinComment, stale.pinComment, 'the entries with the change should not be loaded yet');
+    const pending = services.revealPinComment(stale);
+    await sleep(100);
+    reads.release(file);
+    await pending;
+    return { file, info };
+  }
+
+  /** Fails when an editor shows `file`: nothing should have opened it. */
+  async function assertNotOpened(file: vscode.Uri): Promise<void> {
+    await sleep(200);
+    const shown = vscode.window.visibleTextEditors.map((editor) => editor.document.uri.fsPath);
+    assert.ok(!shown.includes(file.fsPath), `nothing should open ${file.fsPath}: ${JSON.stringify(shown)}`);
+  }
+
+  it('TB-15: reveal pin comment during a pending reload puts the cursor on the line the pin comment moved to', async () => {
+    const { file } = await revealDuringPendingReload([], withBuildPinCommentMovedDown);
+    const expected = buildPinComment(await readText(file.fsPath));
+    assert.deepEqual(cursorOf(vscode.window.activeTextEditor), { path: file.fsPath, ...expected });
+  });
+
+  it('TB-15: reveal pin comment during a pending reload of a task gone from the file names the task and opens no editor', async () => {
+    const { file, info } = await revealDuringPendingReload([], withBuildRenamed);
+    await assertNotOpened(file);
+    assert.equal(info.messages.length, 1, `one information message should say the task is gone: ${JSON.stringify(info.messages)}`);
+    assert.ok(
+      info.messages[0]?.startsWith(`Can't open the pin comment of "build"`),
+      `the message should name the task: ${info.messages[0] ?? ''}`,
+    );
+  });
+
+  it('TB-15: reveal pin comment during a pending reload of a task hidden in the file names the task and opens no editor', async () => {
+    const { file, info } = await revealDuringPendingReload([], withBuildHidden);
+    await assertNotOpened(file);
+    assert.equal(info.messages.length, 1, `one information message should say the task is hidden: ${JSON.stringify(info.messages)}`);
+    assert.ok(
+      info.messages[0]?.startsWith(`Can't open the pin comment of "build"`),
+      `the message should name the task: ${info.messages[0] ?? ''}`,
+    );
+  });
+
+  it('TB-15: reveal pin comment of a UI-pinned task whose pin comment was deleted and saved says it has none now and opens no editor', async () => {
+    const { file, info } = await revealDuringPendingReload([buildId()], withoutBuildPinComment);
+    await assertNotOpened(file);
+    assert.deepEqual(info.messages, [`Can't open the pin comment of "build": it has no pin comment now.`]);
+  });
+
+  it('TB-15: reveal pin comment of a task without a UI pin whose pin comment was deleted and saved says it has none now and opens no editor', async () => {
+    const { file, info } = await revealDuringPendingReload([], withoutBuildPinComment);
+    await assertNotOpened(file);
+    assert.deepEqual(info.messages, [`Can't open the pin comment of "build": it has no pin comment now.`]);
   });
 });
