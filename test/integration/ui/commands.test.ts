@@ -7,7 +7,20 @@ import { buildView } from '../../../src/core/view';
 import { emptyView, taskId, type TaskItem, type TaskView } from '../../../src/model';
 import { createCommandHandlers, resolveTaskArg, type CommandHandler } from '../../../src/ui/commands';
 import { TaskList, type TaskPickItem } from '../../../src/ui/quickPick';
-import { alpha, beta, closeAllEditors, Harness, InfoMessageStub, keyOf, ReadFileStub, readText, tasksJsonUri } from '../services/helpers';
+import {
+  alpha,
+  beta,
+  closeAllEditors,
+  Harness,
+  HeldTaskFile,
+  InfoMessageStub,
+  keyOf,
+  ReadFileStub,
+  readText,
+  tasksJsonUri,
+  withTaskHidden,
+  withTaskObjectReplaced,
+} from '../services/helpers';
 import { ALPHA, BETA, group, item, pinnedItem, view } from './builders';
 import { FakeServices, type EntryMethod, type FakeServicesOptions } from './fakeServices';
 import {
@@ -1101,6 +1114,150 @@ describe('ui commands', () => {
         const { file, comment } = await unpinBuildDuringPendingReload([], withPinCommentMovedDown, unpinItemOnBuild);
         await cursorAt(file, comment);
       });
+    });
+
+    // A first change is held at its read when the unpin comes; a second change, saved and observed while that read is
+    // still held, adds a pin comment. The read the unpin waits for has the first change only.
+    describe('a pin comment added by a second change saved while the reload of the first is held (real services)', function () {
+      this.timeout(30000);
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      /**
+       * Real services with alpha `test` pinned in workspace state. Saves a first change that leaves `test` as it is and
+       * holds its reload, calls `unpin`, saves a second change that adds a `// @tasks.pin` comment above `test` while
+       * the reload is still held, then lets the reads go on. Resolves with the file and where the comment is.
+       */
+      async function unpinBetweenTwoChanges(
+        unpin: (handlers: Record<string, CommandHandler>) => Promise<void>,
+      ): Promise<{ file: vscode.Uri; comment: vscode.Position }> {
+        const services = await startRealServices(harness, [alphaTestId()]);
+        assert.equal(viewItemOf(services.view, alphaTestId())?.pinSource, 'state', 'alpha test should start pinned from the UI');
+        list = new TaskList(services);
+        const handlers = createCommandHandlers({ services, list });
+        const held = new HeldTaskFile(harness, alpha());
+        const firstText = `${await held.text()}\n`;
+        const { text: secondText, comment } = withPinCommentAbove(firstText, 'test');
+        await held.saveAndHoldReload(firstText);
+        const pending = unpin(handlers);
+        await delay(100);
+        await held.saveAndObserve(secondText);
+        held.release();
+        await pending;
+        return { file: held.uri, comment };
+      }
+
+      const unpinTaskPickingTest = (handlers: Record<string, CommandHandler>): Promise<void> => {
+        pickStub = stubShowQuickPick((items) => items.find((i) => i.label === 'test'));
+        return handler(handlers, COMMANDS.unpinTask)();
+      };
+
+      const unpinItemOnTest = (handlers: Record<string, CommandHandler>): Promise<void> => handler(handlers, COMMANDS.unpinItem)(alphaTestId());
+
+      it('TB-15: taskBar.unpinItem keeps the stored pin of a task that a second change, saved during the held reload of the first, gave a pin comment', async () => {
+        await unpinBetweenTwoChanges(unpinItemOnTest);
+        assert.ok(storedPins(harness.memento).includes(alphaTestId()), `stored pins: ${JSON.stringify(storedPins(harness.memento))}`);
+      });
+
+      it('TB-15: taskBar.unpinItem opens the pin comment a second change, saved during the held reload of the first, added', async () => {
+        const { file, comment } = await unpinBetweenTwoChanges(unpinItemOnTest);
+        await cursorAt(file, comment);
+      });
+
+      it('TB-15: Unpin Task keeps the stored pin of a task that a second change, saved during the held reload of the first, gave a pin comment', async () => {
+        await unpinBetweenTwoChanges(unpinTaskPickingTest);
+        assert.ok(storedPins(harness.memento).includes(alphaTestId()), `stored pins: ${JSON.stringify(storedPins(harness.memento))}`);
+      });
+
+      it('TB-15: Unpin Task opens the pin comment a second change, saved during the held reload of the first, added', async () => {
+        const { file, comment } = await unpinBetweenTwoChanges(unpinTaskPickingTest);
+        await cursorAt(file, comment);
+      });
+    });
+
+    // The services settle first and find the task hidden or gone, so there is nothing they may unpin: they keep the
+    // stored pin and say why.
+    describe('a task hidden or removed while the reload of a saved change is pending (real services)', function () {
+      this.timeout(30000);
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      const alphaLongId = (): string => taskId(keyOf(alpha()), 'long');
+
+      /**
+       * Real services with alpha `long` pinned in workspace state. Saves `edit` of alpha's tasks.json and holds its
+       * reload; `unpin` runs then, with the view from before the save, and the read goes on 100 ms later.
+       */
+      async function unpinLongDuringPendingReload(
+        edit: (text: string) => string,
+        unpin: (handlers: Record<string, CommandHandler>) => Promise<void>,
+      ): Promise<{ file: vscode.Uri; info: InfoMessageStub }> {
+        const services = await startRealServices(harness, [alphaLongId()]);
+        assert.equal(viewItemOf(services.view, alphaLongId())?.pinSource, 'state', 'alpha long should start pinned from the UI');
+        list = new TaskList(services);
+        const handlers = createCommandHandlers({ services, list });
+        const info = new InfoMessageStub(harness.stubs);
+        const file = tasksJsonUri(alpha());
+        const reload = await holdReloadAfterWrite(harness, file, edit(await readText(file.fsPath)));
+        assert.equal(viewItemOf(services.view, alphaLongId())?.pinSource, 'state', 'the view without the change should still be the published one');
+        const pending = unpin(handlers);
+        await delay(100);
+        reload.release();
+        await pending;
+        return { file, info };
+      }
+
+      const paths: { name: string; unpin: (handlers: Record<string, CommandHandler>) => Promise<void> }[] = [
+        { name: 'taskBar.unpinItem', unpin: (handlers) => handler(handlers, COMMANDS.unpinItem)(alphaLongId()) },
+        {
+          name: 'Unpin Task',
+          unpin: (handlers) => {
+            pickStub = stubShowQuickPick((items) => items.find((i) => i.label.includes('long')));
+            return handler(handlers, COMMANDS.unpinTask)();
+          },
+        },
+      ];
+
+      const edits: { what: string; edit: (text: string) => string }[] = [
+        { what: 'hidden in the saved file', edit: (text) => withTaskHidden(text, 'long') },
+        { what: 'removed from the saved file, which lost its task object', edit: (text) => withTaskObjectReplaced(text, 'long') },
+      ];
+
+      for (const { name, unpin } of paths) {
+        for (const { what, edit } of edits) {
+          it(`TB-15: ${name} during a pending reload keeps the stored pin of a task ${what}`, async () => {
+            await unpinLongDuringPendingReload(edit, unpin);
+            assert.deepEqual(storedPins(harness.memento), [alphaLongId()]);
+          });
+
+          it(`TB-15: ${name} during a pending reload of a task ${what} says it can't unpin it, naming the task`, async () => {
+            const { info } = await unpinLongDuringPendingReload(edit, unpin);
+            assert.equal(info.messages.length, 1, `one information message: ${JSON.stringify(info.messages)}`);
+            assert.ok(info.messages[0]?.startsWith(`Can't unpin "long": `), `the message should name the task: ${info.messages[0] ?? ''}`);
+          });
+
+          it(`TB-15: ${name} during a pending reload of a task ${what} opens no editor`, async () => {
+            const { file } = await unpinLongDuringPendingReload(edit, unpin);
+            await assertFileNotOpened(file);
+          });
+        }
+      }
     });
   });
 });

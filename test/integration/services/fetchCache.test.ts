@@ -2,7 +2,20 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import type { TaskBarServices } from '../../../src/contracts';
 import { taskId, type TaskEntry } from '../../../src/model';
-import { alpha, beta, CHANGE_TIMEOUT_MS, fakeTask, Harness, keyOf, ReadFileStub, readText, sleep, tasksJsonUri, waitFor } from './helpers';
+import {
+  alpha,
+  beta,
+  CHANGE_TIMEOUT_MS,
+  fakeTask,
+  Harness,
+  HeldTaskFile,
+  keyOf,
+  ReadFileStub,
+  readText,
+  sleep,
+  tasksJsonUri,
+  waitFor,
+} from './helpers';
 
 describe('services: fetchTasks cache', () => {
   let harness: Harness;
@@ -316,6 +329,81 @@ describe('services: fetchTasks cache', () => {
         const click = await clickInsideDebounceWindow(services, entry, makeBuildAProcess);
         assertInsideDebounceWindow(click);
         assert.deepEqual(executed, [processBuild], 'the run should use the task as the file defines it now');
+      });
+    });
+
+    // A first change is held at its read when the click comes. A second change is saved and observed while that read
+    // is still held, so the read the run waits for has the first change only. The run must use the second.
+    describe('TB-03: a second change saved while the reload of the first is held', () => {
+      /**
+       * Saves `first(text)` to alpha's tasks.json and holds its reload, clicks `entry`, saves `second(first text)`
+       * while the reload is still held, then lets the reads go on and waits for the run.
+       */
+      async function clickBetweenTwoChanges(
+        services: TaskBarServices,
+        entry: TaskEntry,
+        first: (text: string) => string,
+        second: (text: string) => string,
+      ): Promise<void> {
+        const held = new HeldTaskFile(harness, alpha());
+        const original = await held.text();
+        const firstText = first(original);
+        assert.notEqual(firstText, original, 'the first change should change alpha tasks.json');
+        const secondText = second(firstText);
+        assert.notEqual(secondText, firstText, 'the second change should change alpha tasks.json again');
+        await held.saveAndHoldReload(firstText);
+        const run = services.run(entry);
+        await sleep(100);
+        await held.saveAndObserve(secondText);
+        held.release();
+        await run;
+      }
+
+      const makeBuildAShell = (text: string) => text.replace(/("label": "build",\s*"type": )"process"/, '$1"shell"');
+
+      it('TB-03: a task hidden by a second change saved during the held reload of the first is not run', async () => {
+        const processBuild = new vscode.Task({ type: 'process' }, alpha(), 'build', 'Workspace', new vscode.ProcessExecution('node'), []);
+        stubFetch([fakeTask('build', 'Workspace', alpha()), processBuild]);
+        const { services, entry } = await loaded();
+        await clickBetweenTwoChanges(services, entry, makeBuildAProcess, hideBuild);
+        assert.deepEqual(executed, [], 'the task the second change hid should not run');
+      });
+
+      it('TB-03: a second change saved during the held reload of the first decides which definition runs', async () => {
+        const shellBuild = fakeTask('build', 'Workspace', alpha());
+        const processBuild = new vscode.Task({ type: 'process' }, alpha(), 'build', 'Workspace', new vscode.ProcessExecution('node'), []);
+        stubFetch([shellBuild, processBuild]);
+        const { services, entry } = await loaded();
+        await clickBetweenTwoChanges(services, entry, makeBuildAProcess, makeBuildAShell);
+        assert.deepEqual(executed, [shellBuild], 'the run should use the definition of the second change, never the first');
+      });
+
+      // The gap after the wait: the run has settled on the first change and looks up the VS Code tasks when the
+      // second change hides the task. The fetch stub saves it, so it lands after the settle and before any dispatch.
+      it('TB-03: a task hidden after the run settled on the first change, while it fetches the VS Code tasks, is not run', async () => {
+        const processBuild = new vscode.Task({ type: 'process' }, alpha(), 'build', 'Workspace', new vscode.ProcessExecution('node'), []);
+        const duringFetch: { hide?: () => Promise<void> } = {};
+        harness.stubs.replace(vscode.tasks, 'fetchTasks', async (_filter?: vscode.TaskFilter) => {
+          fetches++;
+          const hide = duringFetch.hide;
+          duringFetch.hide = undefined;
+          await hide?.();
+          return [fakeTask('build', 'Workspace', alpha()), processBuild];
+        });
+        const { services, entry } = await loaded();
+        // Created after the first load, which must not be held.
+        const held = new HeldTaskFile(harness, alpha());
+        const firstText = makeBuildAProcess(await held.text());
+        const hiddenText = hideBuild(firstText);
+        assert.notEqual(hiddenText, firstText, 'the hiding change should change alpha tasks.json');
+        duringFetch.hide = () => held.saveAndObserve(hiddenText);
+        await held.saveAndHoldReload(firstText);
+        const run = services.run(entry);
+        await sleep(100);
+        held.release();
+        await run;
+        assert.ok(fetches >= 1, 'the run should have looked up the VS Code tasks');
+        assert.deepEqual(executed, [], 'the task hidden after the settle should not run');
       });
     });
   });

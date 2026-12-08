@@ -1,7 +1,23 @@
 import * as assert from 'node:assert/strict';
+import * as vscode from 'vscode';
 import { STATE_KEYS } from '../../../src/constants';
 import { taskId } from '../../../src/model';
-import { alpha, Harness, keyOf, readText, sleep, tasksJsonUri } from './helpers';
+import {
+  alpha,
+  CHANGE_TIMEOUT_MS,
+  closeAllEditors,
+  Harness,
+  InfoMessageStub,
+  keyOf,
+  ReadFileStub,
+  readText,
+  sleep,
+  tasksJsonUri,
+  waitFor,
+  withTaskHidden,
+  withTaskObjectReplaced,
+  withTaskRenamed,
+} from './helpers';
 
 const testId = () => taskId(keyOf(alpha()), 'test');
 const buildId = () => taskId(keyOf(alpha()), 'build');
@@ -96,6 +112,89 @@ describe('services: pins', () => {
     await sleep(300);
     assert.equal(await readText(file), before);
   });
+});
+
+const longId = () => taskId(keyOf(alpha()), 'long');
+
+// A row taken before a saved change: the change is saved and observed, and its reload is held at the read when the
+// unpin comes. The services settle first and find the task hidden or gone, so there is nothing they may unpin.
+describe('services: unpin of a row whose task is gone or hidden after a saved change', function () {
+  this.timeout(30000);
+  let harness: Harness;
+
+  beforeEach(async () => {
+    harness = new Harness();
+    await closeAllEditors();
+  });
+
+  afterEach(async () => {
+    await harness.teardown();
+  });
+
+  const storedPins = () => harness.memento.get<string[]>(STATE_KEYS.pins) ?? [];
+
+  /**
+   * Services with alpha `long` pinned from the UI. Saves `edit` of alpha's tasks.json, holds its reload at the read,
+   * calls `unpin` with the entry from before the save, then lets the read go on. Resolves once `unpin` is done.
+   */
+  async function unpinDuringPendingReload(edit: (text: string) => string): Promise<{ info: InfoMessageStub }> {
+    await harness.memento.update(STATE_KEYS.pins, [longId()]);
+    const { services } = await harness.startLoaded();
+    const stale = harness.core.entry(longId());
+    assert.ok(stale && !stale.hidden, 'the first load should have alpha long, visible');
+    const info = new InfoMessageStub(harness.stubs);
+    const file = tasksJsonUri(alpha());
+    const reads = new ReadFileStub(harness.stubs);
+    reads.hold(file);
+    await harness.files.write(file.fsPath, edit(await readText(file.fsPath)));
+    await waitFor(() => reads.readsOf(file) > 0, CHANGE_TIMEOUT_MS, 'the change should start a held reload of alpha tasks.json');
+    // Every watcher gets the same event; this margin lets the services under test start their own held read too.
+    await sleep(300);
+    const pending = services.unpin(stale);
+    await sleep(100);
+    reads.release(file);
+    await pending;
+    return { info };
+  }
+
+  const cases: { what: string; edit: (text: string) => string; incomplete?: true }[] = [
+    { what: 'hidden in the saved file', edit: (text) => withTaskHidden(text, 'long') },
+    { what: 'renamed away in the saved file', edit: (text) => withTaskRenamed(text, 'long') },
+    { what: 'missing from a saved file that lost a task object', edit: (text) => withTaskObjectReplaced(text, 'long'), incomplete: true },
+  ];
+
+  for (const { what, edit, incomplete } of cases) {
+    /** Marks alpha's reads incomplete as the real parser would for this edit. */
+    const prepare = (): void => {
+      if (incomplete) {
+        harness.core.incomplete.add(keyOf(alpha()));
+      }
+    };
+
+    it(`TB-15: unpin of a task ${what} keeps its stored pin`, async () => {
+      prepare();
+      await unpinDuringPendingReload(edit);
+      assert.deepEqual(storedPins(), [longId()]);
+    });
+
+    it(`TB-15: unpin of a task ${what} says it can't unpin it, naming the task`, async () => {
+      prepare();
+      const { info } = await unpinDuringPendingReload(edit);
+      assert.equal(info.messages.length, 1, `one information message: ${JSON.stringify(info.messages)}`);
+      assert.ok(info.messages[0]?.startsWith(`Can't unpin "long": `), `the message should name the task: ${info.messages[0] ?? ''}`);
+    });
+
+    it(`TB-15: unpin of a task ${what} opens no editor`, async () => {
+      prepare();
+      await unpinDuringPendingReload(edit);
+      await sleep(200);
+      assert.deepEqual(
+        vscode.window.visibleTextEditors.map((editor) => editor.document.uri.fsPath),
+        [],
+        'unpin should open nothing when it does nothing',
+      );
+    });
+  }
 });
 
 describe('services: stored state', () => {

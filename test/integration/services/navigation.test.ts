@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import { STATE_KEYS } from '../../../src/constants';
 import type { TaskBarServices } from '../../../src/contracts';
+import type { ServicesOptions } from '../../../src/integration';
 import { taskId, WORKSPACE_FOLDER_KEY, type TaskEntry } from '../../../src/model';
 import {
   alpha,
@@ -9,6 +10,7 @@ import {
   CHANGE_TIMEOUT_MS,
   closeAllEditors,
   Harness,
+  HeldTaskFile,
   InfoMessageStub,
   keyOf,
   openFile,
@@ -419,5 +421,145 @@ describe('services: go to definition of a row older than a saved change', functi
       info.messages[0]?.startsWith(`Can't go to the definition of "build"`),
       `the message should name the task: ${info.messages[0] ?? ''}`,
     );
+  });
+
+  // A first change is held at its read when the call comes; a second change is saved and observed while that read is
+  // still held, so the read the call waits for has the first change only.
+  it('TB-10: go to definition puts the cursor on the label line of a second change saved during the held reload of the first', async () => {
+    const { services } = await harness.startLoaded();
+    const stale = harness.core.entry(buildId());
+    assert.ok(stale, 'the first load should have alpha build');
+    const held = new HeldTaskFile(harness, alpha());
+    const firstText = withBuildPinCommentMovedDown(await held.text());
+    const secondText = withBuildPinCommentMovedDown(firstText);
+    await held.saveAndHoldReload(firstText);
+    const pending = services.goToDefinition(stale);
+    await sleep(100);
+    await held.saveAndObserve(secondText);
+    held.release();
+    await pending;
+    const expected = locate(secondText, '"label": "build"');
+    assert.notDeepEqual(expected, locate(firstText, '"label": "build"'), 'the second change should move the label again');
+    assert.deepEqual(cursorOf(vscode.window.activeTextEditor), { path: held.uri.fsPath, ...expected });
+  });
+});
+
+describe('services: go to definition while the task file keeps changing', function () {
+  this.timeout(90000);
+  let harness: Harness;
+
+  beforeEach(async () => {
+    harness = new Harness();
+    await closeAllEditors();
+  });
+
+  afterEach(async () => {
+    await harness.teardown();
+  });
+
+  /** The bound under test. `ServicesOptions` has no `maxSettleRounds` before the fix, so the option is ignored then. */
+  const TWO_ROUNDS: ServicesOptions & { maxSettleRounds: number } = { maxSettleRounds: 2 };
+  /** Changes saved at most before the test gives up on the call: more than the default bound of 5 rounds needs. */
+  const MAX_CHANGES = 9;
+  /** How long the call may take after the last change before it counts as hanging. */
+  const HANG_MS = 5000;
+
+  /** What a go to definition saw that a change landed during every read it could wait for. */
+  interface KeptChanging {
+    /** Whether the call resolved while changes still came. */
+    readonly resolvedWhileChanging: boolean;
+    /** Changes saved before the call resolved, the first one included. */
+    readonly changesBeforeResolve: number;
+    /** Alpha reads the services under test parsed after the call began and before it resolved. */
+    readonly readsWaitedFor: number;
+    /** The alpha text the services under test had parsed last when the call resolved. */
+    readonly latestLoaded: string | undefined;
+    /** The cursor when the call resolved. */
+    readonly cursor: ReturnType<typeof cursorOf>;
+    readonly info: InfoMessageStub;
+  }
+
+  /**
+   * Services with at most two settle rounds. Saves a change that moves alpha build's label down a line and holds its
+   * reload, calls go to definition with the entry from before it, then while the call waits saves another such change
+   * during each held read before letting that read go on, until the call resolves or MAX_CHANGES are saved.
+   */
+  async function goToDefinitionWhileChanging(): Promise<KeptChanging> {
+    const { services } = await harness.startLoaded(harness.memento, harness.core, TWO_ROUNDS);
+    const stale = harness.core.entry(buildId());
+    assert.ok(stale, 'the first load should have alpha build');
+    const info = new InfoMessageStub(harness.stubs);
+    const held = new HeldTaskFile(harness, alpha());
+    const alphaParses = () => harness.core.parseCalls.filter((call) => call.source.folderKey === keyOf(alpha()));
+    let text = withBuildPinCommentMovedDown(await held.text());
+    await held.saveAndHoldReload(text);
+    let changes = 1;
+    const parsesAtCall = alphaParses().length;
+    // Filled in when the call resolves, before any later change can reach an open editor.
+    const at: { resolve?: Omit<KeptChanging, 'resolvedWhileChanging' | 'info'> } = {};
+    const pending = services.goToDefinition(stale).then(() => {
+      const parses = alphaParses();
+      at.resolve = {
+        changesBeforeResolve: changes,
+        readsWaitedFor: parses.length - parsesAtCall,
+        latestLoaded: parses[parses.length - 1]?.text,
+        cursor: cursorOf(vscode.window.activeTextEditor),
+      };
+    });
+    while (!at.resolve && changes < MAX_CHANGES) {
+      text = withBuildPinCommentMovedDown(text);
+      await held.saveAndObserve(text);
+      changes++;
+      const readsBefore = held.readCount;
+      held.releaseAndHoldNext();
+      await waitFor(() => at.resolve !== undefined || held.readCount > readsBefore, CHANGE_TIMEOUT_MS, 'the call should resolve or read the file again');
+      // Every reader of the file starts its next read about now; let the services under test start theirs.
+      await sleep(300);
+    }
+    const resolvedWhileChanging = at.resolve !== undefined || (await Promise.race([pending.then(() => true), sleep(HANG_MS).then(() => false)]));
+    held.release();
+    await pending;
+    const resolved = at.resolve;
+    assert.ok(resolved, 'the call should resolve once the reads stop being held');
+    return { ...resolved, resolvedWhileChanging, info };
+  }
+
+  it('TB-10: with maxSettleRounds 2, go to definition resolves while a change lands during every read it waits for', async () => {
+    const outcome = await goToDefinitionWhileChanging();
+    assert.ok(outcome.resolvedWhileChanging, `the call should not wait for the changes to stop (${outcome.changesBeforeResolve} changes saved)`);
+  });
+
+  it('TB-10: with maxSettleRounds 2, go to definition waits for a second read when a change lands during the first', async () => {
+    const outcome = await goToDefinitionWhileChanging();
+    assert.ok(outcome.readsWaitedFor >= 2, `the call should wait for a read begun after the change during the first: ${outcome.readsWaitedFor} read(s)`);
+    assert.ok(outcome.changesBeforeResolve >= 3, `a third change should land during the second read: ${outcome.changesBeforeResolve} change(s)`);
+  });
+
+  it('TB-10: with maxSettleRounds 2, go to definition stops after two rounds, not the default bound', async () => {
+    const outcome = await goToDefinitionWhileChanging();
+    assert.ok(outcome.resolvedWhileChanging, 'the call should resolve while changes still come');
+    assert.ok(outcome.changesBeforeResolve <= 4, `two rounds should take at most four changes: ${outcome.changesBeforeResolve} change(s)`);
+  });
+
+  it('TB-10: with maxSettleRounds 2, go to definition puts the cursor on the label of the latest loaded read', async () => {
+    const outcome = await goToDefinitionWhileChanging();
+    assert.ok(outcome.latestLoaded, 'the services should have read alpha tasks.json');
+    const expected = locate(outcome.latestLoaded, '"label": "build"');
+    assert.deepEqual(outcome.cursor, { path: tasksJsonUri(alpha()).fsPath, ...expected });
+  });
+
+  it('TB-10: with maxSettleRounds 2, a go to definition that hits the bound writes one info line naming the folder and the rounds', async () => {
+    await goToDefinitionWhileChanging();
+    const key = keyOf(alpha());
+    const lines = harness.window.linesWith('info', key);
+    assert.equal(lines.length, 1, `one info line should name ${key}: ${JSON.stringify(harness.window.lines)}`);
+    const rest = (lines[0]?.message ?? '').split(key).join('');
+    assert.match(rest, /\b2\b/, `the line should say how many rounds it waited: ${lines[0]?.message ?? ''}`);
+  });
+
+  it('TB-10: with maxSettleRounds 2, a go to definition that hits the bound shows no information or warning message', async () => {
+    const outcome = await goToDefinitionWhileChanging();
+    assert.deepEqual(outcome.info.messages, [], 'no information message');
+    assert.deepEqual(harness.window.warningMessages, [], 'no warning message');
   });
 });

@@ -6,7 +6,19 @@ import { parseTaskFile } from '../../../src/core/parse';
 import { buildView } from '../../../src/core/view';
 import { taskId, type TaskView } from '../../../src/model';
 import { buildPickItems, TaskList, type RowAction, type RowButton, type TaskPickItem } from '../../../src/ui/quickPick';
-import { alpha, closeAllEditors, Harness, InfoMessageStub, keyOf, ReadFileStub, readText, tasksJsonUri } from '../services/helpers';
+import {
+  alpha,
+  closeAllEditors,
+  Harness,
+  HeldTaskFile,
+  InfoMessageStub,
+  keyOf,
+  ReadFileStub,
+  readText,
+  tasksJsonUri,
+  withTaskHidden,
+  withTaskObjectReplaced,
+} from '../services/helpers';
 import { ALPHA, BETA, folder, group, item, listOrder, pinnedItem, view } from './builders';
 import { FAKE_FAILURE, FakeServices, type FakeServicesOptions } from './fakeServices';
 import { closeQuickOpen, delay, stubExecuteCommand, waitFor, type ExecuteCommandStub } from './helpers';
@@ -625,6 +637,193 @@ describe('ui quick pick', () => {
           },
           `the cursor should be on the pin comment at line ${comment.line + 1}`,
           timeoutMs,
+        );
+      });
+    });
+
+    // A row captured before a saved change, whose task the change hides or removes. Its button is pressed while the
+    // reload is held; the services settle first, find nothing to unpin, keep the stored pin and say why.
+    describe('a captured row whose task is hidden or removed while the reload is pending (real services)', function () {
+      this.timeout(30000);
+      /** Section A's real parser and view builder, so the rows come out as in the extension. */
+      const realCore: CoreFunctions = { parseTaskFile, buildView };
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      function storedPins(): string[] {
+        return harness.memento.get<string[]>(STATE_KEYS.pins) ?? [];
+      }
+
+      /**
+       * Real services with `pins` stored as UI pins and the list open on them. Captures the row of `id` and its
+       * `action` button, saves `edit` of alpha's tasks.json and holds its reload, presses the button, then lets the
+       * read go on. Resolves with the file and the information messages once the press is handled.
+       */
+      async function pressDuringPendingReload(
+        pins: readonly string[],
+        id: string,
+        action: RowAction,
+        edit: (text: string) => string,
+      ): Promise<{ file: vscode.Uri; info: InfoMessageStub }> {
+        await harness.memento.update(STATE_KEYS.pins, [...pins]);
+        const { services } = harness.start(harness.memento, realCore);
+        await services.ready;
+        const opened = new TaskList(services);
+        list = opened;
+        opened.show();
+        const quickPick = opened.quickPick;
+        assert.ok(quickPick, 'the list should be open');
+        const row = rowFor(quickPick.items, id);
+        const button = buttonFor(row, action);
+        const info = new InfoMessageStub(harness.stubs);
+        const file = tasksJsonUri(alpha());
+        const reads = new ReadFileStub(harness.stubs);
+        reads.hold(file);
+        await harness.files.write(file.fsPath, edit(await readText(file.fsPath)));
+        await waitFor(() => reads.readsOf(file) > 0, 'the change should start a held reload of alpha tasks.json', 5000);
+        // Every watcher gets the same event; this margin lets the services under test start their own held read too.
+        await delay(300);
+        const pending = opened.triggerButton(row, button);
+        await delay(100);
+        reads.release(file);
+        await pending;
+        return { file, info };
+      }
+
+      /** Fails when an editor shows `file`: nothing should have opened it. */
+      async function assertNotOpened(file: vscode.Uri): Promise<void> {
+        await delay(200);
+        const shown = vscode.window.visibleTextEditors.map((editor) => editor.document.uri.fsPath);
+        assert.ok(!shown.includes(file.fsPath), `nothing should open ${file.fsPath}: ${JSON.stringify(shown)}`);
+      }
+
+      const edits = (label: string): { what: string; edit: (text: string) => string }[] => [
+        { what: 'hidden in the saved file', edit: (text) => withTaskHidden(text, label) },
+        { what: 'removed from the saved file, which lost its task object', edit: (text) => withTaskObjectReplaced(text, label) },
+      ];
+
+      // The Unpin button of a row pinned from the UI.
+      const alphaLongId = (): string => taskId(keyOf(alpha()), 'long');
+      for (const { what, edit } of edits('long')) {
+        const press = () => pressDuringPendingReload([alphaLongId()], alphaLongId(), 'unpin', edit);
+
+        it(`TB-15: the Unpin button of a captured row keeps the stored pin of a task ${what} during the wait`, async () => {
+          await press();
+          assert.deepEqual(storedPins(), [alphaLongId()]);
+        });
+
+        it(`TB-15: the Unpin button of a captured row of a task ${what} during the wait says it can't unpin it, naming the task`, async () => {
+          const { info } = await press();
+          assert.equal(info.messages.length, 1, `one information message: ${JSON.stringify(info.messages)}`);
+          assert.ok(info.messages[0]?.startsWith(`Can't unpin "long": `), `the message should name the task: ${info.messages[0] ?? ''}`);
+        });
+
+        it(`TB-15: the Unpin button of a captured row of a task ${what} during the wait opens no editor`, async () => {
+          const { file } = await press();
+          await assertNotOpened(file);
+        });
+      }
+
+      // The pin comment button routes through Unpin. Alpha build is pinned by its comment and from the UI.
+      const alphaBuildId = (): string => taskId(keyOf(alpha()), 'build');
+      for (const { what, edit } of edits('build')) {
+        const press = () => pressDuringPendingReload([alphaBuildId()], alphaBuildId(), 'revealPinComment', edit);
+
+        it(`TB-10: the pin comment button of a captured row keeps the stored pin of a task ${what} during the wait`, async () => {
+          await press();
+          assert.deepEqual(storedPins(), [alphaBuildId()]);
+        });
+
+        it(`TB-10: the pin comment button of a captured row of a task ${what} during the wait says it can't unpin it, naming the task`, async () => {
+          const { info } = await press();
+          assert.equal(info.messages.length, 1, `one information message: ${JSON.stringify(info.messages)}`);
+          assert.ok(info.messages[0]?.startsWith(`Can't unpin "build": `), `the message should name the task: ${info.messages[0] ?? ''}`);
+        });
+
+        it(`TB-10: the pin comment button of a captured row of a task ${what} during the wait opens no editor`, async () => {
+          const { file } = await press();
+          await assertNotOpened(file);
+        });
+      }
+    });
+
+    // A first change is held at its read when the Unpin button of a captured row is pressed; a second change, saved
+    // and observed while that read is still held, adds a pin comment. The newest pin source decides.
+    describe('the Unpin button of a captured row when a second change adds a pin comment (real services)', function () {
+      this.timeout(30000);
+      const realCore: CoreFunctions = { parseTaskFile, buildView };
+      const alphaTestId = (): string => taskId(keyOf(alpha()), 'test');
+      let harness: Harness;
+
+      beforeEach(async () => {
+        harness = new Harness();
+        await closeAllEditors();
+      });
+
+      afterEach(async () => {
+        await harness.teardown();
+      });
+
+      function storedPins(): string[] {
+        return harness.memento.get<string[]>(STATE_KEYS.pins) ?? [];
+      }
+
+      /**
+       * Real services with alpha `test` pinned in workspace state and the list open on them. Captures the row's Unpin
+       * button, saves a first change that leaves `test` as it is and holds its reload, presses the button, saves a
+       * second change that adds a `// @tasks.pin` comment above `test`, then lets the reads go on.
+       */
+      async function pressBetweenTwoChanges(): Promise<{ file: vscode.Uri; comment: vscode.Position }> {
+        await harness.memento.update(STATE_KEYS.pins, [alphaTestId()]);
+        const { services } = harness.start(harness.memento, realCore);
+        await services.ready;
+        const opened = new TaskList(services);
+        list = opened;
+        opened.show();
+        const quickPick = opened.quickPick;
+        assert.ok(quickPick, 'the list should be open');
+        const row = rowFor(quickPick.items, alphaTestId());
+        const unpin = buttonFor(row, 'unpin');
+
+        const held = new HeldTaskFile(harness, alpha());
+        const firstText = `${await held.text()}\n`;
+        const lines = firstText.split('\n');
+        const objectLine = lines.findIndex((line) => line.includes('"label": "test"')) - 1;
+        assert.ok(objectLine >= 0, 'alpha tasks.json should have a task labeled test');
+        const indent = /^[ \t]*/.exec(lines[objectLine] ?? '')?.[0] ?? '';
+        lines.splice(objectLine, 0, `${indent}// @tasks.pin`);
+
+        await held.saveAndHoldReload(firstText);
+        const pending = opened.triggerButton(row, unpin);
+        await delay(100);
+        await held.saveAndObserve(lines.join('\n'));
+        held.release();
+        await pending;
+        return { file: held.uri, comment: new vscode.Position(objectLine, indent.length) };
+      }
+
+      it('TB-15: the Unpin button of a captured row keeps the stored pin of a task that a second change, saved during the held reload of the first, gave a pin comment', async () => {
+        await pressBetweenTwoChanges();
+        assert.ok(storedPins().includes(alphaTestId()), `stored pins: ${JSON.stringify(storedPins())}`);
+      });
+
+      it('TB-15: the Unpin button of a captured row opens the pin comment a second change, saved during the held reload of the first, added', async () => {
+        const { file, comment } = await pressBetweenTwoChanges();
+        await waitFor(
+          () => {
+            const editor = vscode.window.activeTextEditor;
+            return editor !== undefined && editor.document.uri.fsPath === file.fsPath && editor.selection.active.isEqual(comment);
+          },
+          `the cursor should be on the pin comment at line ${comment.line + 1}`,
+          5000,
         );
       });
     });

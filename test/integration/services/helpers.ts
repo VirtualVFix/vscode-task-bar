@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { findNodeAtLocation, getNodeValue, parseTree, type Node } from 'jsonc-parser';
 import * as vscode from 'vscode';
 import type { CoreFunctions, TaskBarServices } from '../../../src/contracts';
-import { createServices } from '../../../src/integration';
+import { createServices, type ServicesOptions } from '../../../src/integration';
 import {
   emptyView,
   taskId,
@@ -447,6 +447,43 @@ export function withAddedTask(text: string, label: string): string {
   return text.slice(0, insertAt) + task + text.slice(insertAt);
 }
 
+/** `text` with the first task labeled `label` hidden. The label must be followed by a comma on its line. */
+export function withTaskHidden(text: string, label: string): string {
+  const needle = `"label": "${label}",`;
+  if (!text.includes(needle)) {
+    throw new Error(`the task file should have a task labeled ${label}`);
+  }
+  return text.replace(needle, `"label": "${label}", "hide": true,`);
+}
+
+/** `text` with the first task labeled `label` renamed, so no task has its id. */
+export function withTaskRenamed(text: string, label: string): string {
+  const needle = `"label": "${label}"`;
+  if (!text.includes(needle)) {
+    throw new Error(`the task file should have a task labeled ${label}`);
+  }
+  return text.replace(needle, `"label": "${label} renamed"`);
+}
+
+/**
+ * `text` with the task object of the first task labeled `label` replaced by a number. The parser skips a member that
+ * isn't an object and says the file may have lost tasks, so the task is missing from an incomplete read.
+ */
+export function withTaskObjectReplaced(text: string, label: string): string {
+  const lines = text.split('\n');
+  const labelLine = lines.findIndex((line) => line.includes(`"label": "${label}"`));
+  if (labelLine < 1 || !/^\s*\{\s*$/.test(lines[labelLine - 1] ?? '')) {
+    throw new Error(`the task labeled ${label} should start its own task object on the line above its label`);
+  }
+  const end = lines.findIndex((line, index) => index > labelLine && /^\s*\},?\s*$/.test(line));
+  if (end < 0) {
+    throw new Error(`the task labeled ${label} should end its task object on a line of its own`);
+  }
+  const indent = /^[ \t]*/.exec(lines[labelLine - 1] ?? '')?.[0] ?? '';
+  lines.splice(labelLine - 1, end - labelLine + 2, `${indent}42,`);
+  return lines.join('\n');
+}
+
 /** A task as a provider or tasks.json would return it. Tests that use it stub executeTask, so it never runs. */
 export function fakeTask(name: string, source: string, scope: vscode.WorkspaceFolder | vscode.TaskScope.Global | vscode.TaskScope.Workspace): vscode.Task {
   return new vscode.Task({ type: source === 'Workspace' ? 'shell' : source }, scope, name, source, new vscode.ShellExecution('echo fake'), []);
@@ -570,18 +607,26 @@ export class Harness {
     this.window = new WindowStub(this.stubs);
   }
 
-  /** Creates services on the given memento and core (the harness's by default). */
-  start(memento: vscode.Memento = this.memento, core: CoreFunctions = this.core): { services: TaskBarServices; context: ServicesContext } {
+  /** Creates services on the given memento and core (the harness's by default), with `options`. */
+  start(
+    memento: vscode.Memento = this.memento,
+    core: CoreFunctions = this.core,
+    options: ServicesOptions = {},
+  ): { services: TaskBarServices; context: ServicesContext } {
     const context = fakeContext(memento);
-    const services = createServices(context, core);
+    const services = createServices(context, core, options);
     this.created.push(services);
     return { services, context };
   }
 
-  /** Creates services and waits for the first `buildView` input. */
-  async startLoaded(memento: vscode.Memento = this.memento, core: FakeCore = this.core): Promise<{ services: TaskBarServices; input: ViewInput }> {
+  /** Creates services with `options` and waits for the first `buildView` input. */
+  async startLoaded(
+    memento: vscode.Memento = this.memento,
+    core: FakeCore = this.core,
+    options: ServicesOptions = {},
+  ): Promise<{ services: TaskBarServices; input: ViewInput }> {
     const before = core.viewInputs.length;
-    const { services } = this.start(memento, core);
+    const { services } = this.start(memento, core, options);
     await services.ready;
     const input = await waitFor(() => core.viewInputs[before], LOAD_TIMEOUT_MS, 'the services should build a first view');
     return { services, input };
@@ -632,7 +677,7 @@ export class RecordingMemento extends MemoryMemento {
 export class ReadFileStub {
   /** URI strings of every `readFile` call, in order. */
   readonly reads: string[] = [];
-  private readonly gates = new Map<string, { opened: Promise<void>; open: () => void }>();
+  private readonly gates = new Map<string, { opened: Promise<void>; open: () => void; readFirst: boolean }>();
   private readonly failures = new Map<string, () => Error>();
 
   constructor(stubs: Stubs) {
@@ -662,13 +707,25 @@ export class ReadFileStub {
     });
   }
 
-  /** Holds every read of `uri` until `release(uri)`. */
+  /** Holds every read of `uri` until `release(uri)`. A held read gets the file as it is when released. */
   hold(uri: vscode.Uri): void {
+    this.addGate(uri, false);
+  }
+
+  /**
+   * Holds every read of `uri` until `release(uri)`, like `hold`, but each read gets the file as it was when the read
+   * began. A change saved during the hold reaches only a later read, as if this one had finished reading already.
+   */
+  holdAfterReading(uri: vscode.Uri): void {
+    this.addGate(uri, true);
+  }
+
+  private addGate(uri: vscode.Uri, readFirst: boolean): void {
     let open = () => {};
     const opened = new Promise<void>((resolve) => {
       open = resolve;
     });
-    this.gates.set(uri.toString(), { opened, open });
+    this.gates.set(uri.toString(), { opened, open, readFirst });
   }
 
   /** Lets the held reads of `uri` go on. */
@@ -696,6 +753,7 @@ export class ReadFileStub {
     const key = uri.toString();
     this.reads.push(key);
     const gate = this.gates.get(key);
+    const early = gate?.readFirst ? await real.readFile(uri) : undefined;
     if (gate) {
       await gate.opened;
     }
@@ -703,7 +761,78 @@ export class ReadFileStub {
     if (failure) {
       throw failure();
     }
-    return real.readFile(uri);
+    return early ?? real.readFile(uri);
+  }
+}
+
+/**
+ * One folder's tasks.json, for tests that save a newer change while the reload of an older one is held. Reads of the
+ * file are held from the start, and each held read gets the file as it was when the read began.
+ */
+export class HeldTaskFile {
+  readonly uri: vscode.Uri;
+  private readonly reads: ReadFileStub;
+  private events = 0;
+
+  constructor(
+    private readonly harness: Harness,
+    folder: vscode.WorkspaceFolder,
+  ) {
+    this.uri = tasksJsonUri(folder);
+    this.reads = new ReadFileStub(harness.stubs);
+    this.reads.holdAfterReading(this.uri);
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '.vscode/tasks.json'));
+    const count = (): void => {
+      this.events++;
+    };
+    const listeners = [watcher.onDidChange(count), watcher.onDidCreate(count)];
+    harness.stubs.onRestore(() => {
+      for (const disposable of [...listeners, watcher]) {
+        disposable.dispose();
+      }
+    });
+  }
+
+  /** Reads of the file so far, by every reader in the window. */
+  get readCount(): number {
+    return this.reads.readsOf(this.uri);
+  }
+
+  /** The file's text on disk. */
+  text(): Promise<string> {
+    return readText(this.uri.fsPath);
+  }
+
+  /** Saves `text` and resolves once the reload the change starts is held at its read. */
+  async saveAndHoldReload(text: string): Promise<void> {
+    const before = this.readCount;
+    await this.harness.files.write(this.uri.fsPath, text);
+    await waitFor(() => this.readCount > before, CHANGE_TIMEOUT_MS, 'the change should start a held reload of the task file');
+    // Every watcher gets the same event; this margin lets the services under test start their own held read too.
+    await sleep(300);
+  }
+
+  /**
+   * Saves `text` and resolves once the services under test have observed the change. Reads held now stay held, so
+   * a change saved while one is held reaches the services only through a later read.
+   */
+  async saveAndObserve(text: string): Promise<void> {
+    const before = this.events;
+    await this.harness.files.write(this.uri.fsPath, text);
+    await waitFor(() => this.events > before, CHANGE_TIMEOUT_MS, 'a watcher should see the saved change');
+    // Every watcher gets the same event; this margin is past the reload debounce of the services under test too.
+    await sleep(300);
+  }
+
+  /** Lets the held reads go on. Later reads aren't held. */
+  release(): void {
+    this.reads.release(this.uri);
+  }
+
+  /** Lets the held reads go on and holds the reads that begin after, each with the file as it is when it begins. */
+  releaseAndHoldNext(): void {
+    this.reads.release(this.uri);
+    this.reads.holdAfterReading(this.uri);
   }
 }
 
