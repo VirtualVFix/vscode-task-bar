@@ -98,14 +98,18 @@ export function createServices(
    */
   async function currentEntry(entry: TaskEntry): Promise<TaskEntry | undefined> {
     await settleFolder(entry.folderKey);
-    const current = allEntries().find((candidate) => candidate.id === entry.id);
+    const current = loadedEntry(entry.id);
     return current?.hidden ? undefined : current;
   }
 
-  /** Why a task can't run or be unpinned from a stale row: it is hidden in the task files now, or gone from them. */
+  /** The loaded entry with `id`, hidden or not. */
+  function loadedEntry(id: string): TaskEntry | undefined {
+    return allEntries().find((candidate) => candidate.id === id);
+  }
+
+  /** Why a task from a stale row can't run: it is hidden in the task files now, or gone from them. */
   function missingReason(entry: TaskEntry): string {
-    const known = allEntries().find((candidate) => candidate.id === entry.id);
-    return known?.hidden ? 'it is hidden in the task files now' : 'it is no longer in the task files';
+    return loadedEntry(entry.id)?.hidden ? 'it is hidden in the task files now' : 'it is no longer in the task files';
   }
 
   const runner = new TaskRunner(log, {

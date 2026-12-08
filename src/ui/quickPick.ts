@@ -133,8 +133,7 @@ export class TaskList implements vscode.Disposable {
     const quickPick = vscode.window.createQuickPick<TaskPickItem>();
     quickPick.placeholder = PLACEHOLDER;
     quickPick.matchOnDescription = true;
-    quickPick.busy = this.loading;
-    quickPick.items = this.loading ? buildLoadingItems() : buildPickItems(this.services.view);
+    this.render(quickPick, this.services.view);
     const listeners = vscode.Disposable.from(
       quickPick.onDidAccept(() => {
         const picked = quickPick.selectedItems[0] ?? quickPick.activeItems[0];
@@ -156,10 +155,7 @@ export class TaskList implements vscode.Disposable {
   /** Ends the "Loading tasks" state: the open list, if any, shows the view from now on. */
   finishLoading(): void {
     this.loading = false;
-    const quickPick = this.open?.quickPick;
-    if (quickPick) {
-      this.render(quickPick, this.services.view);
-    }
+    this.renderOpen();
   }
 
   /** Handles accepting an entry: closes the list, then runs the task or opens VS Code's Run Task picker. "Loading tasks" does nothing. */
@@ -192,10 +188,7 @@ export class TaskList implements vscode.Disposable {
       case 'unpin': {
         await (button.action === 'pin' ? this.services.pin(entry) : this.services.unpin(entry));
         // The view event usually arrives on its own. Rendering again is harmless and covers a service that waits for the debounce.
-        const quickPick = this.open?.quickPick;
-        if (quickPick) {
-          this.render(quickPick, this.services.view);
-        }
+        this.renderOpen();
         break;
       }
     }
@@ -209,6 +202,14 @@ export class TaskList implements vscode.Disposable {
   /** Closes the list if it is open. */
   dispose(): void {
     this.close();
+  }
+
+  /** Renders the services' latest view into the open list, if any. */
+  private renderOpen(): void {
+    const quickPick = this.open?.quickPick;
+    if (quickPick) {
+      this.render(quickPick, this.services.view);
+    }
   }
 
   /** Replaces the items and puts the cursor back on the row of the same task. */

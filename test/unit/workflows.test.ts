@@ -8,6 +8,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { assetBytes, fakeAsset, installFakeGh, RELEASE_SCRIPT, sha256, type FakeAsset, type FakeRelease, type UploadMode } from './fakeGh';
+import { vsixOf } from './vsixZip';
 
 const ROOT = path.resolve(__dirname, '../../..');
 const WORKFLOWS = path.join(ROOT, '.github', 'workflows');
@@ -958,7 +959,8 @@ function simulatePublish(scenario: PublishScenario = {}): PublishRun {
     // The artifacts the build job uploaded.
     const bumped = fixtureFiles(FIXTURE_VERSION);
     const vsixName = `${FIXTURE_NAME}-${FIXTURE_VERSION}.vsix`;
-    const vsix = Buffer.concat([Buffer.from('PK\x03\x04', 'latin1'), Buffer.from('a packaged extension ✓\n')]);
+    // A real archive: verify reads the extension/package.json inside it, which is the bumped package.json.
+    const vsix = vsixOf(bumped.pkg);
     const json = (value: unknown): Buffer => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
     const vsixFiles = new Map<string, Buffer>([[vsixName, vsix]]);
     if (scenario.extraVsix) {
