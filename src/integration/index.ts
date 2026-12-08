@@ -97,7 +97,7 @@ export function createServices(
     // A disposed service loads nothing more, so its pending marks never clear.
     for (let rounds = 0; !disposed && folderPending(key); rounds++) {
       if (rounds >= maxSettleRounds) {
-        log.info(`The task file of ${key} kept changing after ${rounds} reloads.`);
+        log.info(`The task file of ${key} kept changing after ${rounds} settle rounds.`);
         return { settled: false, generation: runner.generationOf(key) };
       }
       await (dirty.has(key) || rereadAll ? loadNow() : queue);
