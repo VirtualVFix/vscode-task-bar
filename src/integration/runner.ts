@@ -27,7 +27,6 @@ function definitionOf(task: vscode.Task): Record<string, unknown> {
   const execution = task.execution;
   if (execution instanceof vscode.ShellExecution) {
     definition.command = plainText(execution.commandLine ?? execution.command ?? '');
-    // An empty list is evidence too: the task runs no arguments, so it doesn't match an entry that asks for some.
     definition.args = argsOf(definition, execution.args.map(plainText));
   } else if (execution instanceof vscode.ProcessExecution) {
     definition.command = execution.process;

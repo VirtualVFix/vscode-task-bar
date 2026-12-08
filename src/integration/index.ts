@@ -488,10 +488,15 @@ export function createServices(
     },
     goToDefinition: (entry) => openEntry(entry, 'label'),
     async revealPinComment(entry) {
-      // The row may be older than a saved change: open the comment where it is now, or say it is gone.
+      // The row may be older than a saved change: open the comment where it is now, or say the task or the comment
+      // is gone. A row that never had a pin comment opens nothing, without a message.
       const current = await currentEntry(entry);
       if (!current) {
         void vscode.window.showInformationMessage(`Can't open the pin comment of "${entry.label}": ${missingReason(entry)}.`);
+        return;
+      }
+      if (entry.pinComment && !current.pinComment) {
+        void vscode.window.showInformationMessage(`Can't open the pin comment of "${entry.label}": it has no pin comment now.`);
         return;
       }
       await openEntry(current, 'pinComment');

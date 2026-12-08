@@ -113,6 +113,8 @@ Row buttons show only on the row under the mouse, and the keyboard can't reach t
 
 Go to Definition and Open the pin comment read a task file that is open with unsaved changes as the editor shows it, so the cursor lands where the text is now. When the task, or its pin comment, isn't in the unsaved text, the cursor stays and a message says so, like `Task "build" is not in the unsaved tasks.json.`
 
+Open the pin comment, from the Tasks view, the command or this list, follows a comment you just moved or deleted in a saved file. When the task is gone, hidden or has no pin comment any more, an information message says so: `Can't open the pin comment of "<label>": <reason>.` The reason is "it is no longer in the task files", "it is hidden in the task files now" or "it has no pin comment now". In this list, when the comment was deleted and the task still has a pin from the list, the button removes that pin, like Unpin, after it closes the list.
+
 ### Running tasks
 Run starts the VS Code task with the same name in the same folder. Task Bar asks VS Code for its tasks when you first run one, and again after a task file changes.
 
