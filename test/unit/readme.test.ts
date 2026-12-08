@@ -18,7 +18,7 @@ function readme(): string {
 }
 
 /** How a message reaches the Output channel. */
-type Level = 'warning' | 'error';
+type Level = 'info' | 'warning' | 'error';
 type Repeat = 'once' | 'every time';
 
 /** A message template found in the source. */
@@ -116,7 +116,8 @@ function lineOf(source: string, index: number): number {
  * Every message template in `src/**`, with the level and repeat behavior its call gives it:
  * `log.warnOnce` and any `warn` callback outside the logger (the presenter's `warn` is `log.warnOnce`)
  * log a warning once until Refresh Tasks; `log.warn` and the runner's `tell` (a warning plus a
- * notification) log one every time; `log.error` logs an error every time. Parser warnings
+ * notification) log one every time; `log.error` logs an error every time; `log.info` logs an info line every
+ * time. Parser warnings
  * (`warnings.push({ message })`, comment-tag `problem:` strings) and view warnings (`warnings.push(...)`,
  * `warnings: [...]`) reach the channel through `log.warnOnce`.
  */
@@ -141,7 +142,7 @@ function sourceTemplates(): Template[] {
       }
       found.push({ text, pattern: new RegExp(literal.parts.map(escapeRegExp).join('.+?')), level, repeat, commentTag, where });
     };
-    const calls = /(?<![\w$])((?:[A-Za-z_$][\w$]*\??\.)*)(warnOnce|warn|error|tell)\s*(?:\?\.)?\(/g;
+    const calls = /(?<![\w$])((?:[A-Za-z_$][\w$]*\??\.)*)(warnOnce|warn|error|info|tell)\s*(?:\?\.)?\(/g;
     for (const match of source.matchAll(calls)) {
       const receiver = match[1] ?? '';
       const method = match[2] ?? '';
@@ -157,6 +158,9 @@ function sourceTemplates(): Template[] {
         add(readLiteral(source, argStart), match.index, 'warning', 'once');
       } else if (method === 'error' && viaLog) {
         add(readLiteral(source, argStart), match.index, 'error', 'every time');
+      } else if (method === 'info' && viaLog) {
+        // Only the logger's own `log.info`, not a host or console call that happens to share the name.
+        add(readLiteral(source, argStart), match.index, 'info', 'every time');
       }
     }
     const pushes = /warnings\.push\(\s*(\{\s*message:)?/g;
@@ -235,10 +239,14 @@ function outputTable(): OutputRow[] {
   return [];
 }
 
-/** True when the row's Level cell names `level` and not the other one. */
+/** True when the row's Level cell names `level` and neither of the other two. */
 function levelMatches(cell: string, level: Level): boolean {
+  const info = /\binfo\b/i.test(cell);
   const warning = /\bwarning\b/i.test(cell);
   const error = /\berror\b/i.test(cell);
+  if (level === 'info') {
+    return info && !warning && !error;
+  }
   return level === 'warning' ? warning && !error : error && !warning;
 }
 

@@ -187,7 +187,7 @@ Here the user asked for buttons on three tasks, so `dev`, `build` and `tests` ha
 
 - Every task has a unique, short `label`. Every task that isn't hidden has a one-line detail, as a `// @tasks.detail=` tag or a `detail` property it already had.
 - Frequent tasks have a `// @tasks.icon=` tag with an id from the table, or an `icon` property they already had or that needs a color.
-- A task is pinned only when the user asked for it, with a `// @tasks.pin` tag. A pin you added by mistake is removed by deleting its `// @tasks.pin` line. Once the file is saved, a pin the user made in the UI still pins the task, and the user removes it with Unpin.
+- A task is pinned only when the user asked for it, with a `// @tasks.pin` tag. A pin you added by mistake is removed by deleting its `// @tasks.pin` line. Once the file is saved, a pin the user made in the UI still pins the task, and the user removes it with Unpin. Unpin on a task you removed or hid keeps its UI pin and shows a message, so the user can unpin it only after the task is back in the task files. The pin does nothing while the task is gone or hidden, and pins a task with the same label when one is back in that folder.
 - The tags of each task form one stack directly above its `{`, with no blank line or plain comment inside it, and each tag appears once.
 - Tag names are spelled exactly, in lowercase, and every value is filled in.
 - Button names are at most about 12 characters.

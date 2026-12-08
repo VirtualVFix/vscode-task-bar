@@ -476,6 +476,8 @@ describe('services: go to definition while the task file keeps changing', functi
     readonly latestLoaded: string | undefined;
     /** The cursor when the call resolved. */
     readonly cursor: ReturnType<typeof cursorOf>;
+    /** The text of the active editor's document when the call resolved. */
+    readonly openText: string | undefined;
     readonly info: InfoMessageStub;
   }
 
@@ -504,6 +506,7 @@ describe('services: go to definition while the task file keeps changing', functi
         readsWaitedFor: parses.length - parsesAtCall,
         latestLoaded: parses[parses.length - 1]?.text,
         cursor: cursorOf(vscode.window.activeTextEditor),
+        openText: vscode.window.activeTextEditor?.document.getText(),
       };
     });
     while (!at.resolve && changes < MAX_CHANGES) {
@@ -545,7 +548,11 @@ describe('services: go to definition while the task file keeps changing', functi
     const outcome = await goToDefinitionWhileChanging();
     assert.ok(outcome.latestLoaded, 'the services should have read alpha tasks.json');
     const expected = locate(outcome.latestLoaded, '"label": "build"');
-    assert.deepEqual(outcome.cursor, { path: tasksJsonUri(alpha()).fsPath, ...expected });
+    const openLine = outcome.openText?.split(/\r?\n/)[expected.line];
+    assert.ok(openLine !== undefined, `the opened document should have line ${expected.line}`);
+    // The file on disk may already hold a newer change than the latest loaded read, and VS Code clamps the cursor to that line.
+    const character = Math.min(expected.character, openLine.length);
+    assert.deepEqual(outcome.cursor, { path: tasksJsonUri(alpha()).fsPath, line: expected.line, character });
   });
 
   it('TB-10: with maxSettleRounds 2, a go to definition that hits the bound writes one info line naming the folder and the rounds', async () => {

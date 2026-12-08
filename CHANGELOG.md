@@ -15,8 +15,10 @@ All notable changes to Task Bar are listed here, newest first.
 - A task entry in `tasks` that isn't an object no longer erases the `recent` start times of the tasks around it.
 - `Task Bar: Show Tasks` opens at once with a "Loading tasks..." row while the task files are still being read, and Enter on that row does nothing. Before, Enter could open VS Code's own Run Task picker.
 - Unpin keeps the pin from the list when a file you just saved gave the task a comment pin. It opens the file at the comment instead.
+- Run, Go to Definition, Open the pin comment and Unpin use a change saved while an earlier change was still being read. The wait stops after 5 reloads in a row of a file that keeps changing: Task Bar uses the tasks it loaded last and writes one line to the Output channel.
+- Unpin keeps the stored pin and shows `Can't unpin "<label>": <reason>.` when the task is gone from the task files or hidden in them by the time it acts. Before, it removed the pin. The pin does nothing while the task is gone or hidden, and pins a task with the same label when one is back in that folder, where Unpin removes it.
 - Go to Definition follows a task you just moved in a saved file, and says so when the task is gone or hidden now.
-- Open the pin comment follows a comment you just moved or deleted, and says so when there is none. In the list, when the comment is gone and the task still has a pin from the list, the button removes that pin like Unpin.
+- Open the pin comment follows a comment you just moved or deleted, and says so when there is none. In the list, when the comment is gone and the task still has a pin from the list, the button acts like Unpin.
 - The `recent` order keeps a task you started just before closing the window.
 - `Task Bar: Unpin Task...` also lists the pinned buttons of other folders when `taskBar.scope` is `current`, with their folder name.
 - Agents guide: the active-file example is a `process` task, so a filename with `$`, quotes or `;` reaches the program as one literal argument. The guide says the color of an icon is optional and shows on the buttons and the Tasks view rows, and that a pin made in the UI still pins the task after the `@tasks.pin` line is deleted.

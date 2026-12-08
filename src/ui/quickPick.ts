@@ -182,7 +182,8 @@ export class TaskList implements vscode.Disposable {
         break;
       case 'revealPinComment':
         // The row may be older than a saved change, so the services look again: they open the comment when there
-        // still is one, else unpin. Opening an editor usually follows, so the list closes first.
+        // still is one, else unpin. When the row's task is gone or hidden by then, the pin stays and a message says
+        // why. Opening an editor usually follows, so the list closes first.
         this.hide();
         await this.services.unpin(entry);
         break;

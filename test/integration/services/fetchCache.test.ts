@@ -405,6 +405,99 @@ describe('services: fetchTasks cache', () => {
         assert.ok(fetches >= 1, 'the run should have looked up the VS Code tasks');
         assert.deepEqual(executed, [], 'the task hidden after the settle should not run');
       });
+
+      // The gap in the retry: the run settled on the first change, a second change saved while it fetched the VS Code
+      // tasks made that look stale, and the retry waits for the reload of the second change. A third change saved
+      // while that reload is held must still decide what the retry runs.
+      const appendNewline = (text: string) => `${text}\n`;
+
+      /**
+       * Runs `entry` once its run has settled on `first(text)`. The run's first fetch of the VS Code tasks saves
+       * `second(first text)`, so its first look is stale. While the read the retry waits for is held, it saves
+       * `third(second text)`, then lets the reads go on and waits for the run. Every fetch returns `hostTasks`.
+       */
+      async function saveThirdWhileRetryReloadIsHeld(
+        services: TaskBarServices,
+        entry: TaskEntry,
+        hostTasks: readonly vscode.Task[],
+        first: (text: string) => string,
+        second: (text: string) => string,
+        third: (text: string) => string,
+      ): Promise<void> {
+        // Created after the first load, which must not be held.
+        const held = new HeldTaskFile(harness, alpha());
+        const firstText = first(await held.text());
+        const secondText = second(firstText);
+        const thirdText = third(secondText);
+        assert.notEqual(secondText, firstText, 'the second change should change alpha tasks.json');
+        assert.notEqual(thirdText, secondText, 'the third change should change alpha tasks.json');
+        const firstFetch = { done: false };
+        harness.stubs.replace(vscode.tasks, 'fetchTasks', async (_filter?: vscode.TaskFilter) => {
+          fetches++;
+          if (fetches === 1) {
+            await held.saveAndObserve(secondText);
+            firstFetch.done = true;
+          }
+          return [...hostTasks];
+        });
+        await held.saveAndHoldReload(firstText);
+        const run = services.run(entry);
+        await sleep(100);
+        const readsBeforeSecond = held.readCount;
+        held.releaseAndHoldNext();
+        // The retry settles right after the stale first look, before any file event of the third change can arrive.
+        await waitFor(
+          () => firstFetch.done && held.readCount > readsBeforeSecond,
+          CHANGE_TIMEOUT_MS,
+          'the second change should start a held reload while the run fetches',
+        );
+        await held.saveAndObserve(thirdText);
+        held.release();
+        await run;
+        // A retry that finds the task hidden stops before it fetches again, so only the first look is certain here.
+        assert.ok(firstFetch.done, 'the run should have looked up the VS Code tasks once before the third change');
+      }
+
+      it('TB-03: a task hidden by a third change saved while the retry waits for the reload of the second is not run', async () => {
+        const processBuild = new vscode.Task({ type: 'process' }, alpha(), 'build', 'Workspace', new vscode.ProcessExecution('node'), []);
+        const { services, entry } = await loaded();
+        await saveThirdWhileRetryReloadIsHeld(
+          services,
+          entry,
+          [fakeTask('build', 'Workspace', alpha()), processBuild],
+          makeBuildAProcess,
+          appendNewline,
+          hideBuild,
+        );
+        assert.deepEqual(executed, [], 'the task the third change hid should not run');
+      });
+
+      it('TB-03: says the task is hidden when a third change hid it while the retry waited for the reload of the second', async () => {
+        const processBuild = new vscode.Task({ type: 'process' }, alpha(), 'build', 'Workspace', new vscode.ProcessExecution('node'), []);
+        const { services, entry } = await loaded();
+        await saveThirdWhileRetryReloadIsHeld(
+          services,
+          entry,
+          [fakeTask('build', 'Workspace', alpha()), processBuild],
+          makeBuildAProcess,
+          appendNewline,
+          hideBuild,
+        );
+        const messages = harness.window.warningMessages;
+        assert.ok(
+          messages.includes('Can\'t run "build": it is hidden in the task files now.'),
+          `a warning should say the task is hidden now: ${JSON.stringify(messages)}`,
+        );
+      });
+
+      it('TB-03: a third change saved while the retry waits for the reload of the second decides which definition runs', async () => {
+        const shellBuild = fakeTask('build', 'Workspace', alpha());
+        const processBuild = new vscode.Task({ type: 'process' }, alpha(), 'build', 'Workspace', new vscode.ProcessExecution('node'), []);
+        const { services, entry } = await loaded();
+        await saveThirdWhileRetryReloadIsHeld(services, entry, [shellBuild, processBuild], makeBuildAProcess, appendNewline, makeBuildAShell);
+        assert.ok(fetches >= 2, `the run should have looked up the VS Code tasks again after the stale look, fetches: ${fetches}`);
+        assert.deepEqual(executed, [shellBuild], 'the run should use the definition of the third change, never the second');
+      });
     });
   });
 

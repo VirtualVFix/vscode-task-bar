@@ -33,7 +33,12 @@ import { isWorkspaceFileEvent, workspaceFileWatch } from './watchPattern';
 export interface ServicesOptions {
   /** How long `drained` waits for history writes after `dispose()`. Defaults to `SHUTDOWN_BUDGET_MS`. */
   shutdownBudgetMs?: number;
+  /** How many reload rounds a lookup waits for a task file that keeps changing. Defaults to `MAX_SETTLE_ROUNDS`. */
+  maxSettleRounds?: number;
 }
+
+/** The most reload rounds a lookup waits for one folder before it goes on with the entries it has. */
+const MAX_SETTLE_ROUNDS = 5;
 
 /** Creates the services and starts the first load. `core` defaults to section A's functions. */
 export function createServices(
@@ -42,6 +47,7 @@ export function createServices(
   options: ServicesOptions = {},
 ): TaskBarServices {
   const shutdownBudgetMs = options.shutdownBudgetMs ?? SHUTDOWN_BUDGET_MS;
+  const maxSettleRounds = options.maxSettleRounds ?? MAX_SETTLE_ROUNDS;
   const memento = context.workspaceState;
   const log = createLogger(vscode.window.createOutputChannel(OUTPUT_CHANNEL_NAME, { log: true }));
   const emitter = new vscode.EventEmitter<TaskView>();
@@ -73,23 +79,26 @@ export function createServices(
     return folders;
   }
 
-  /**
-   * Resolves when the entries are current. A file change waits for the debounce to load it: load it now. Otherwise
-   * wait for the load in progress, if any. `queue` never rejects, since `load` doesn't.
-   */
-  function settleEntries(): Promise<void> {
-    return dirty.size > 0 || rereadAll ? loadNow() : queue;
+  /** True while a change observed so far is on its way to the entries of folder `key`. */
+  function folderPending(key: string): boolean {
+    return dirty.has(key) || rereadAll || reading.has(key);
   }
 
   /**
    * Resolves when no change observed so far is still on its way to the entries of folder `key`. A change waiting for
    * its debounce is loaded now; one already being read is awaited. A folder no change touches doesn't wait at all.
+   * A change saved during the read being awaited needs another round, so it looks again, at most `maxSettleRounds`
+   * times: a file that never stops changing must not hold the caller up. It then goes on with the latest entries.
    */
-  function settleFolder(key: string): Promise<void> {
-    if (dirty.has(key) || rereadAll) {
-      return loadNow();
+  async function settleFolder(key: string): Promise<void> {
+    // A disposed service loads nothing more, so its pending marks never clear.
+    for (let rounds = 0; !disposed && folderPending(key); rounds++) {
+      if (rounds >= maxSettleRounds) {
+        log.info(`The task file of ${key} kept changing: using the tasks loaded after ${rounds} reloads.`);
+        return;
+      }
+      await (dirty.has(key) || rereadAll ? loadNow() : queue);
     }
-    return reading.has(key) ? queue : Promise.resolve();
   }
 
   /**
@@ -127,7 +136,8 @@ export function createServices(
     entries: allEntries,
     folderName: (key) => folderInfos().find((folder) => folder.key === key)?.name ?? key,
     folders: folderInfos,
-    settle: settleEntries,
+    // The run's retry settles its folder like the first lookup: same loop, bound and log line.
+    settle: settleFolder,
   });
 
   /** The workspace folder of the active editor, else the first folder. */
@@ -489,13 +499,16 @@ export function createServices(
     },
     async run(entry) {
       const current = await currentEntry(entry);
+      const generation = runner.generationOf(entry.folderKey);
       if (!current) {
         const message = `Can't run "${entry.label}": ${missingReason(entry)}.`;
         log.warn(message);
         void vscode.window.showWarningMessage(message);
         return;
       }
-      await runner.run(current);
+      // Taken right after the lookup, before anything else can wait: a change observed from here on makes the run
+      // look the entry up again instead of running the one it has.
+      await runner.run(current, generation);
     },
     async goToDefinition(entry) {
       // The row may be older than a saved change: open the label where it is now, or say the task is gone.
@@ -526,9 +539,15 @@ export function createServices(
     },
     async unpin(entry) {
       // The row may be older than a saved change: look at the pin source the task has now. A comment pin is
-      // removed by editing the file, so open the comment and leave the stored pin alone.
+      // removed by editing the file, so open the comment and leave the stored pin alone. A task gone or hidden keeps
+      // its stored pin too: the pin does nothing while the task is gone or hidden, and pins a task with the same
+      // label when one is back in that folder, where Unpin removes it. The user is told why nothing was unpinned.
       const current = await currentEntry(entry);
-      if (current?.pinComment) {
+      if (!current) {
+        void vscode.window.showInformationMessage(`Can't unpin "${entry.label}": ${missingReason(entry)}.`);
+        return;
+      }
+      if (current.pinComment) {
         await openEntry(current, 'pinComment');
         return;
       }

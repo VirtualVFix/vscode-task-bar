@@ -46,8 +46,8 @@ export interface DispatchHost<T> {
 export interface DispatchContext {
   /** Every loaded entry, hidden ones included. */
   entries(): readonly TaskEntry[];
-  /** Resolves when the task files are as current as the file events seen so far. A rejection counts as settled. */
-  settle(): PromiseLike<void>;
+  /** Resolves when the task file of folder `folderKey` is as current as the file events seen so far. A rejection counts as settled. */
+  settle(folderKey: string): PromiseLike<void>;
   /** Display name of a folder key, for messages. */
   folderName(key: string): string;
   /** Every folder of the window. Read once per fetch to name the folders of unmatched entries. */
@@ -130,13 +130,23 @@ export class TaskDispatcher<T> {
   }
 
   /**
-   * Runs the host task of `entry`. Tells the user when there is none or it fails to start. When the entry's folder
-   * changes while the run waits, it looks again once with the entry as it is now, then gives up.
+   * The generation of a folder: it changes whenever the folder's fetched tasks stop being trustworthy. A caller that
+   * resolves an entry takes it right then and passes it to `run`, so a change after that is not missed.
    */
-  async run(entry: TaskEntry): Promise<void> {
+  generationOf(key: string): number {
+    return this.generation(key);
+  }
+
+  /**
+   * Runs the host task of `entry`. Tells the user when there is none or it fails to start. When the entry's folder
+   * changes while the run waits, it looks again once with the entry as it is now, then gives up. `generation` is the
+   * folder's generation when the caller resolved `entry`: a change since then makes the first look stale. Without it
+   * the run takes the generation itself, at its start.
+   */
+  async run(entry: TaskEntry, generation?: number): Promise<void> {
     let current = entry;
     for (let retried = false; ; retried = true) {
-      if ((await this.attempt(current, retried)) === 'done') {
+      if ((await this.attempt(current, retried, retried ? undefined : generation)) === 'done') {
         return;
       }
       if (retried) {
@@ -144,7 +154,7 @@ export class TaskDispatcher<T> {
         return;
       }
       // The folder was dropped on a file event, but the entries reload after a delay: wait for them.
-      await Promise.resolve(this.context.settle()).catch(() => undefined);
+      await Promise.resolve(this.context.settle(current.folderKey)).catch(() => undefined);
       const reloaded = this.context.entries().find((candidate) => candidate.id === current.id);
       if (!reloaded) {
         this.tell(`Can't run "${current.label}": it is no longer in the task files.`);
@@ -165,8 +175,12 @@ export class TaskDispatcher<T> {
   }
 
   /** One look for the task and one start. `stale` when the folder changed while this waited, nothing ran then. */
-  private async attempt(entry: TaskEntry, retried: boolean): Promise<'done' | 'stale'> {
-    const generation = this.generation(entry.folderKey);
+  private async attempt(entry: TaskEntry, retried: boolean, given?: number): Promise<'done' | 'stale'> {
+    const generation = given ?? this.generation(entry.folderKey);
+    // A generation the caller took earlier may be outdated already, whatever the cache holds now.
+    if (this.generation(entry.folderKey) !== generation) {
+      return 'stale';
+    }
     const where = this.context.folderName(entry.folderKey);
     const lookup = await this.lookup(entry, generation, retried);
     if (lookup.kind === 'stale') {

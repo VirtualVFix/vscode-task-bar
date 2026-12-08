@@ -155,6 +155,8 @@ class FakeContext {
   /** Answers `settle`. Defaults to no pending reload. Tests replace it to model the debounced reload of a task file. */
   onSettle: () => PromiseLike<void> = () => Promise.resolve();
   settleCalls = 0;
+  /** The folder key of each `settle` call, in order. */
+  readonly settledKeys: (string | undefined)[] = [];
 
   constructor(list: TaskEntry[]) {
     this.list = list;
@@ -164,8 +166,9 @@ class FakeContext {
     return this.list;
   }
 
-  settle(): PromiseLike<void> {
+  settle(folderKey?: string): PromiseLike<void> {
     this.settleCalls++;
+    this.settledKeys.push(folderKey);
     return this.onSettle();
   }
 
@@ -656,6 +659,19 @@ describe('dispatch: TB-03 a folder that changes while a run waits', () => {
       assert.deepEqual(host.shown, []);
     });
 
+    // The services settle one folder until no change of it is pending, so a change saved during the reload the
+    // retry waits for still reaches the entry the retry runs. That needs the folder of the entry.
+    it('TB-03 settles the folder of the entry before its retry', async () => {
+      const { host, context, dispatcher, build, pending } = pendingRun();
+      host.tasks = [fresh()];
+      const run = dispatcher.run(build);
+      await until(() => host.fetches === 1, 'the run should fetch');
+      dispatcher.dropFolder(A);
+      fetchNumber(pending, 1).resolve([stale()]);
+      await run;
+      assert.deepEqual(context.settledKeys, [A], 'the retry should settle the folder of the entry it runs');
+    });
+
     it('TB-03 does not wait for a reload on a run whose folder did not change', async () => {
       const build = shellEntry(A, 'build');
       const { host, context, dispatcher } = setup([build]);
@@ -664,6 +680,72 @@ describe('dispatch: TB-03 a folder that changes while a run waits', () => {
       context.onSettle = () => new Promise<void>(() => undefined);
       await dispatcher.run(build);
       assert.deepEqual(tags(host.executed), ['fresh build']);
+    });
+  });
+
+  // The caller takes the generation when it resolves the entry. A change observed after that and before the run's
+  // first look must not run the entry it resolved.
+  describe('TB-03 a generation taken before the run starts', () => {
+    it('TB-03 runs the task when the generation passed in is still current', async () => {
+      const build = shellEntry(A, 'build');
+      const { host, dispatcher } = setup([build]);
+      host.tasks = [task('fresh build', 'build', 'Workspace', A)];
+      await dispatcher.run(build, dispatcher.generationOf(A));
+      assert.deepEqual(tags(host.executed), ['fresh build']);
+    });
+
+    it('TB-03 runs nothing from the old entry when the folder was dropped after the generation was taken', async () => {
+      const build = shellEntry(A, 'build');
+      const { host, context, dispatcher } = setup([build]);
+      host.tasks = [task('fresh build', 'build', 'Workspace', A)];
+      const generation = dispatcher.generationOf(A);
+      dispatcher.dropFolder(A);
+      context.list = [];
+      await dispatcher.run(build, generation);
+      assert.deepEqual(tags(host.executed), [], 'an entry removed after it was resolved ran');
+      assert.equal(host.shown.length, 1, `shown: ${host.shown.join(' | ')}`);
+      assert.ok(host.shown[0]?.includes('"build"'), `the message should name the task: ${host.shown[0]}`);
+    });
+
+    it('TB-03 settles and runs the entry as it is now when the folder was dropped after the generation was taken', async () => {
+      const build = entry(A, 'build', { type: 'shell', command: 'echo old' });
+      const { host, context, dispatcher } = setup([build]);
+      host.tasks = [
+        task('old build', 'build', 'Workspace', A, { id: 'u1', command: 'echo old' }),
+        task('new build', 'build', 'Workspace', A, { id: 'u2', command: 'echo new' }),
+      ];
+      const generation = dispatcher.generationOf(A);
+      dispatcher.clear();
+      context.list = [entry(A, 'build', { type: 'shell', command: 'echo new' })];
+      await dispatcher.run(build, generation);
+      assert.deepEqual(tags(host.executed), ['new build']);
+      assert.equal(context.settleCalls, 1, 'the retry should settle once');
+    });
+
+    it('TB-03 runs nothing when the entry is hidden now and the generation passed in is outdated', async () => {
+      const build = shellEntry(A, 'build');
+      const { host, context, dispatcher } = setup([build]);
+      host.tasks = [task('fresh build', 'build', 'Workspace', A)];
+      const generation = dispatcher.generationOf(A);
+      dispatcher.dropFolder(A);
+      context.list = [{ ...build, hidden: true }];
+      await dispatcher.run(build, generation);
+      assert.deepEqual(tags(host.executed), []);
+      assert.equal(host.shown.length, 1, `shown: ${host.shown.join(' | ')}`);
+    });
+
+    it('TB-03 runs nothing from a cache another run refilled after the generation was taken', async () => {
+      const build = shellEntry(A, 'build');
+      const { host, context, dispatcher } = setup([build]);
+      host.tasks = [task('old build', 'build', 'Workspace', A)];
+      const generation = dispatcher.generationOf(A);
+      dispatcher.dropFolder(A);
+      // Another run fills the cache of folder A with the tasks as they are after the change.
+      await dispatcher.run(build);
+      host.executed.length = 0;
+      context.list = [];
+      await dispatcher.run(build, generation);
+      assert.deepEqual(tags(host.executed), [], 'an entry removed after it was resolved ran from the refilled cache');
     });
   });
 });

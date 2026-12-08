@@ -106,20 +106,21 @@ Each row shows the task's icon, its name, and its detail as a description. The i
 | Run | Click the row or press Enter | Runs the task and closes the list |
 | Go to Definition | Row button | Opens the task file with the cursor on the start of the `"label"` property, and closes the list |
 | Pin | Row button | Pins the task. The list stays open |
-| Unpin | Row button | Unpins the task. The list stays open |
+| Unpin | Row button | Unpins the task. The list stays open. When the task is gone or hidden by then, the pin stays and a message says so |
 | Open the pin comment | Row button of a comment pin | Opens the task file at the `@tasks.pin` comment, and closes the list |
 
 Row buttons show only on the row under the mouse, and the keyboard can't reach them. Use `Task Bar: Pin Task...` and `Task Bar: Unpin Task...` to pin from the keyboard.
 
 Go to Definition and Open the pin comment read a task file that is open with unsaved changes as the editor shows it, so the cursor lands where the text is now. When the task, or its pin comment, isn't in the unsaved text, the cursor stays and a message says so, like `Task "build" is not in the unsaved tasks.json.`
 
-Go to Definition and Open the pin comment, from the Tasks view, the command or this list, follow a task or a comment you just moved or deleted in a saved file. When the task is gone, or hidden since its row was shown, an information message says so: `Can't go to the definition of "<label>": <reason>.` or `Can't open the pin comment of "<label>": <reason>.` The reason is "it is no longer in the task files" or "it is hidden in the task files now". Open the pin comment also says "it has no pin comment now". A task asked for by its id that was already hidden still opens. In this list, when the comment was deleted and the task still has a pin from the list, the Open the pin comment button removes that pin, like Unpin, after it closes the list.
+Go to Definition, Open the pin comment and Unpin, from the Tasks view, the command or this list, wait until every change Task Bar has seen in the task's folder is read, including a change saved while an earlier one was being read. They follow a task or a comment you just moved or deleted in a saved file. When the task is gone, or hidden since its row was shown, an information message says so: `Can't go to the definition of "<label>": <reason>.`, `Can't open the pin comment of "<label>": <reason>.` or `Can't unpin "<label>": <reason>.` The reason is "it is no longer in the task files" or "it is hidden in the task files now". Open the pin comment also says "it has no pin comment now". No editor opens, and Unpin keeps the stored pin. It does nothing while the task is gone or hidden, and pins a task with the same label when one is back in that folder, where Unpin removes it. The wait has a limit, see Running tasks. A task hidden from the start is never found by the commands, which look an id up without hidden tasks. In this list, when the comment was deleted and the task still has a pin from the list, the Open the pin comment button acts like Unpin: it unpins the task and closes the list. When the task is gone or hidden, it keeps the pin and shows the Unpin message.
 
 ### Running tasks
 Run starts the VS Code task with the same name in the same folder. Task Bar asks VS Code for its tasks when you first run one, and again after a task file changes.
 
 - Several tasks with one name: Task Bar prefers the one from `tasks.json`. Then it keeps the tasks with the same `type` and the same values in the fields both sides have, such as `command` and `args`, read as the current OS runs them, so a `windows`, `osx` or `linux` block counts. If more than one is left, or the task's own definition agrees with none of the tasks of its `type`, a picker titled `Which task should run for "<label>"?` lists them by source, type and the command each one runs. Escape cancels and nothing runs. A single match runs without asking.
-- You click a task right after its file changed: Task Bar reads the file first, so an edited task runs as it is now, and a task that is hidden or gone doesn't run.
+- You click a task right after its file changed: Task Bar reads the file first, so an edited task runs as it is now, and a task that is hidden or gone doesn't run. A change saved while an earlier one is still being read counts too: Task Bar reads again until nothing is left to read.
+- A file that keeps changing: Task Bar stops waiting after 5 reloads in a row and uses the tasks it loaded last. It shows no message and writes one line to the Output channel. The run is still checked once more before it starts, as the next item says.
 - A task file changes while a run is starting: Task Bar looks the task up again once. If the task is gone from the file, hidden in it now, or the file changes again, the run is cancelled with a warning message and a line in the Output channel. Nothing from the old file runs. Run the task again.
 - No match, or a task that fails to start: a warning message shows and the same text goes to the Output channel.
 
@@ -191,7 +192,7 @@ With no tasks the view shows one welcome text: "No tasks found. Add tasks to .vs
 | Run | Click the row | Runs the task, the same way the list does |
 | Go to Task Definition | Row button | Opens the task file with the cursor on the start of the `"label"` property |
 | Pin | Row button | Pins the task |
-| Unpin | Row button | Unpins the task |
+| Unpin | Row button | Unpins the task. When the task is gone or hidden by then, the pin stays and a message says so |
 | Open Pin Comment | Row button of a comment pin | Opens the task file at the `@tasks.pin` comment. It takes the place of the Unpin button |
 | Refresh Tasks | Button in the view's title bar | Reads every task file again, like `Task Bar: Refresh Tasks` |
 
@@ -203,7 +204,7 @@ The row buttons and the row menu run the internal commands listed under Commands
 A pinned task moves to the top of its group and gets its own status bar button. Pinned buttons stay in the status bar when `taskBar.scope` is `current`, even for a task of another folder.
 
 ### Pin from the list
-Use the Pin row button, or `Task Bar: Pin Task...` from the command palette. These pins live in VS Code's workspace storage, keyed by folder and task label, so they stay with the workspace and don't change your files. Unpin them the same way. A pin whose task was renamed or removed does nothing.
+Use the Pin row button, or `Task Bar: Pin Task...` from the command palette. These pins live in VS Code's workspace storage, keyed by folder and task label, so they stay with the workspace and don't change your files. Unpin them the same way. A pin whose task was renamed or removed does nothing. It stays in the storage, so a task with the same label is pinned when one is back in that folder. Unpin on a task that is gone or hidden keeps the pin and says so.
 
 ### Pin with a comment
 Put `// @tasks.pin` directly above a task object, or anywhere in the stack of comment tags right above it (see Stacks). `// @tasks.pin=<name>` also sets the name shown in the list and on the button. The task still runs under its real label.
@@ -523,7 +524,7 @@ These four appear in the command palette under "Task Bar".
 
 Task Bar refreshes by itself when a task file changes, when folders are added or removed, when a `taskBar` setting changes, when the active editor changes and when a task starts or ends. You rarely need Refresh Tasks.
 
-Every command that picks or resolves a task waits for the first load of the task files, so a keybinding that fires as the window opens still finds its task. Show Tasks is the exception: it opens at once. A picker row you choose is looked up again in the latest list before it acts. When the task is gone by then, a warning goes to the Output channel. Unpin does the same. When a file you just saved gave the task a comment pin, Unpin opens the file at the comment and keeps the pin from the list.
+Every command that picks or resolves a task waits for the first load of the task files, so a keybinding that fires as the window opens still finds its task. Show Tasks is the exception: it opens at once. A picker row you choose is looked up again in the latest list before it acts. Before it acts, the command waits until every change seen in that task's folder is read. When the task is gone by then, a warning goes to the Output channel. When the task you unpin is gone or hidden, the pin stays and an information message says so: `Can't unpin "<label>": <reason>.` When a file you just saved gave the task a comment pin, Unpin opens the file at the comment and keeps the pin from the list.
 
 The next five are internal. They run the row actions and hover links, and the row buttons and the row menu of the Tasks view use Go to Task Definition, Pin, Unpin and Open Pin Comment. They are hidden from the command palette, and they show in the Keyboard Shortcuts editor.
 
@@ -532,7 +533,7 @@ The next five are internal. They run the row actions and hover links, and the ro
 | `taskBar.runTask` | Run Task | A task id, a task label or a button number |
 | `taskBar.goToDefinition` | Go to Task Definition | A task id or label |
 | `taskBar.pinItem` | Pin | A task id or label |
-| `taskBar.unpinItem` | Unpin | A task id or label. A comment pin opens its file instead |
+| `taskBar.unpinItem` | Unpin | A task id or label. A comment pin opens its file instead. A task that is gone or hidden keeps its pin, and a message says so |
 | `taskBar.revealPinComment` | Open Pin Comment | A task id or label. Opens the task file at the `@tasks.pin` comment |
 
 ### Keybindings
@@ -586,6 +587,7 @@ Task Bar writes to the Task Bar channel in the Output panel. Pick it from the li
 | `Can't run "<label>": its task file changed again while the task was starting. Run it again.` | Warning | Every time | See Running tasks |
 | `Can't run "<label>": it is no longer in the task files.` | Warning | Every time | See Running tasks |
 | `Can't run "<label>": it is hidden in the task files now.` | Warning | Every time | The task was hidden in its task file while the run waited for it to reload. See Running tasks |
+| `The task file of <folder URI> kept changing: using the tasks loaded after <n> reloads.` | Info | Every time | A command waited for the task files of a folder and gave up after 5 reloads in a row. It used the tasks loaded last. See Running tasks |
 | `Task "<label>" in <folder> failed to start: <reason>` | Warning | Every time | VS Code could not start the task |
 | `Task "<label>" in <folder> failed to start` | Error | Every time | The same failure, logged with its reason |
 | `Could not fetch the VS Code tasks` | Error | Every time | VS Code failed to list its tasks |

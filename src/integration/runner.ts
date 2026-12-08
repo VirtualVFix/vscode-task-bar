@@ -116,8 +116,16 @@ export class TaskRunner {
     this.dispatcher.clear();
   }
 
-  /** Runs the VS Code task of `entry`. Tells the user when there is none or it fails to start. */
-  run(entry: TaskEntry): Promise<void> {
-    return this.dispatcher.run(entry);
+  /** The generation of a folder's fetched tasks. Take it when an entry is resolved and pass it to `run`. */
+  generationOf(key: string): number {
+    return this.dispatcher.generationOf(key);
+  }
+
+  /**
+   * Runs the VS Code task of `entry`. Tells the user when there is none or it fails to start. A `generation` taken
+   * when the entry was resolved makes a change since then count: the entry is looked up again, not run.
+   */
+  run(entry: TaskEntry, generation?: number): Promise<void> {
+    return this.dispatcher.run(entry, generation);
   }
 }
